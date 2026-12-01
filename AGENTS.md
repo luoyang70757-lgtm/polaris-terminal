@@ -104,6 +104,12 @@ npm run dist -- --win
 
 16. **堡垒机浏览器画面缩放常显**：缩放控件（`A− / 100% / A+`、`#bastion-zoom-out|in`、`#bastion-zoom-label`）常显在 `.bastion-bar` 里、**紧跟地址栏「打开」后面**（不算额外一行，空态也在）。工具栏必须保持**一行**：`verify-bastion-compact` 断言 `barH < 60 && barRows <= 1` 且可见按钮集合恰好是 `打开 / A− / A+ / ⋯ / 最小化 / 关闭`——加按钮前先确认 `.bastion-addr`（`flex: 1 1 140px; min-width: 80px`）与 `.bastion-server-select`（`flex: 0 1 auto; min-width: 84px`）能一起让位，否则会掉到第二行。**不要做成浮在 webview 上的角标**——Electron 43 的 `<webview>`（guest view）会盖住宿主 DOM（实测 `capturePage` 采到的仍是 webview 像素，所以配置弹窗才要临时隐藏 webview）。缩放范围 0.5~2.5，状态写 `state.settings.bastionZoom`（`applyBastionZoom()` 内同步，重启恢复；≠100% 时置 `bastionManualZoom` 关掉 fit-to-width 自动适配），双击百分比恢复 100%。网页内部拿焦点时的缩放（Ctrl+滚轮 / 触控板捏合 / Ctrl+加减号）由主进程 `app.on('web-contents-created')` 里 webview 的 `zoom-changed` / `before-input-event` 转成 `bastion:zoom`（`preload.onBastionZoom`）→ 与 A−/A+ 同一套 state。回归：`verify-bastion-compact.js`（14，含「缩放组在「打开」右边」与按钮集合断言）+ `verify-bastion-browser-ui.js`（13，含「fit-to-width 的 `executeJavaScript` 有同步 try/catch」——`bastionFitToWidth` 必须在调用处 `try/catch`，**`.catch()` 接不住同步异常**：清除历史把 `src` 置 `about:blank` 后 webview 还没 attach，调用直接同步报 `The WebView must be attached to the DOM and the dom-ready event emitted…`）。
 
+17. **自动填充密码的守卫（v1.0.3）**：`AUTOFILL`（发会话登录密码）与 `SUAUTO`（发 su 的 root 密码）都要先过 `src/renderer.js` 里 `// ===== AUTO-PASSWORD-GUARD:BEGIN … END =====` 之间那段**纯逻辑**（`promptOwnerIsSu` / `authFailedText` / `authFailScope` / `autoFillVerdict` / `suAutoVerdict`），`verify-autopw-guard.js` 直接切这段 eval，**改逻辑必须保留 marker 与函数签名**（与 `JMS-AUTH-GUARD` 同口径）。约定：
+   - **su 语境只发 root 密码**：`tab.lastCmd` 记住刚回车提交的整行（含 ↑ 历史还原的 `effectiveCmd`，菜单「切换 root」也会写 `su - root`），`su` / `sudo su -` / `/bin/su` 命中就不再发登录密码；`sudo -i` / `sudo apt …` **不算 su**（那些要的是当前用户的密码，误判会把正常自动填充掐死）。
+   - **失败必须熔断**：`authentication failure` / `sorry, try again` 等按 `su:` 前缀**分流扣分**（su 的错只扣 root 密码，不能把设备/网关二次认证的登录密码填充一起熔断）；`AUTO_PW_MAX_SENDS=2`（每次连接重置）、`AUTO_PW_MAX_FAILS=2`、`SU_MAX_FAILS=2`，到顶就停手 + 状态栏红字。理由：RHEL/CentOS 反复密码错会 `pam_faillock` **锁号 15 分钟**，现场就发生过（30 秒内点 6 次「切换 root」、重连 5 次各发一次错密码）。
+   - **解码只做一次**：`decodePromptChunk()` 是唯一入口。两个分支各自用 `t.autoPwDec`（stream 模式）解码时，先解码的消费掉流状态、后解码的拿到空串 → su 密码"有时发不出去"。
+   - **`suPending` 要有兜超时**（5s）：su 没装/提示被吞时它会永久抑制 `autoFillPassword`。`autoPwBlocked` / `suAutoBlocked` 故意**不随重连重置**（密码错是账号层面的问题，重连救不了），只能靠用户手输/关闭标签恢复。
+
 ## 安全约定
 
 - 危险命令（rm -rf、dd、mkfs 等）在生产环境标记的主机执行前弹确认框

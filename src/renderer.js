@@ -9151,6 +9151,7 @@ async function connectToServer(session, opts) {
       }
       // 跟踪 cd 命令 → 更新 shell 当前目录(作为 WinSCP 打开时的起始目录 / RemoteDirectory;
       // 与"命令记录"开关无关,这个定位总是需要)
+      tab.lastCmd = String(effectiveCmd || ''); // 记住刚刚提交的整行(判定 Password: 归属用)
       if (effectiveCmd) trackShellCwd(tab, effectiveCmd);
       // 命令记录:开关开启时才记。
       if (state.settings.cmdRecord !== false) {
@@ -9239,6 +9240,14 @@ async function connectToServer(session, opts) {
     decoder: new TextDecoder(), // 流式 UTF-8 解码(用于关键字高亮)
     inputBuf: '',           // 当前输入行缓冲(生产环境危险命令检测用)
     inputDirty: false,      // 行是否被服务器改写(方向键历史等)→ 本地镜像不可信
+    lastCmd: '',            // 上一次回车提交的命令(含 ↑ 历史还原):判断"这个 Password: 是谁要的"(su/sudo)
+    autoPwSends: 0,         // 本次连接里已经自动填充了几次登录密码(见 AUTO-PASSWORD-GUARD)
+    autoPwFails: 0,         // 本标签累计被服务端拒了几次密码
+    autoPwBlocked: false,   // 熔断:密码连续被拒 → 不再自动填充(避免触发账号锁定)
+    suPendingTimer: null,   // "即将出现 su 密码提示"的兜超时(提示不来就复位,否则会永久抑制登录密码填充)
+    suArmedByMenu: false,   // root 密码是否是右键「🔐 切换 root」武装的(区别于手敲 su)
+    suFails: 0,             // root 密码被服务端拒了几次(到 SU_MAX_FAILS 就只允许手动输入)
+    suAutoBlocked: false,   // root 密码自动发送已熔断
     promptText: '',         // 学习到的 shell 提示符(用于从缓冲区还原被历史回显的命令)
     searchAddon,            // 终端内搜索插件
     cmdComp: { visible: false, candidates: [], selected: 0 }, // 命令补全状态
@@ -9345,6 +9354,13 @@ function connectInto(tab, session, isReconnect) {
   // 手动指定编码如 GBK 的由 connected 后的固定延时释放);telnet 不掩(保持原有显示)。
   tab.initMask = (session.protocol || 'ssh') !== 'telnet';
   tab.initBuf = '';
+  // 新一次连接 = 新的自动填充预算(autoPwBlocked 仍保留:密码错两次是账号层面的问题,
+  // 重连也救不了,必须等用户改密码/手动输入)。
+  tab.autoPwSends = 0;
+  tab.autoPwSent = false;
+  tab.autoPwBuf = '';
+  tab.suPendingTimer = null;
+  tab.lastCmd = '';
   if (tab.encSettleTimer) { clearTimeout(tab.encSettleTimer); tab.encSettleTimer = null; } // 重连:清掉上一轮的延迟释放
   tab.encoding = session.encoding || 'utf8'; // 终端编码(GBK 时主进程会转码)
   tab.decoder = new TextDecoder(); // 重置流式解码器:断线瞬间残留的多字节序列状态不能带到重连后首块(否则首字符偶发乱码)
@@ -10483,7 +10499,51 @@ function switchToRoot(sessionId) {
   const targetId = tab.sessionId;
   const savedPw = tab.session && tab.session.su_password ? tab.session.su_password : '';
   tab.suPending = true; // 抑制 autoFillPassword:su 要的是 root 密码,不是登录密码
+  tab.suArmedByMenu = true; // 标记"root 密码是菜单武装的",手敲 su 的场合为 false
+  tab.lastCmd = 'su - root'; // 让 AUTOFILL 一眼认出这是 su 语境
+  tab.autoPwSent = false;   // 重新武装登录密码检测(否则这次 su 提示后即使失败也不会再看提示)
   sendOneShotCommand(tab, 'su - root'); // 先 Ctrl+U/Ctrl+K 清掉远端当前行,再发命令
+  // suPending 是"即将来一个 su 密码提示"的临时标记。su 没装上/被别名改掉/提示被吞时它永远等不到提示,
+  // 会永久抑制 autoFillPassword(表现为之后所有 Password: 都不再自动填)。给它一个兜超时。
+  if (tab.suPendingTimer) clearTimeout(tab.suPendingTimer);
+  tab.suPendingTimer = setTimeout(() => {
+    tab.suPendingTimer = null;
+    if (!tab.suPending) return;
+    tab.suPending = false;
+    tab.suArmedByMenu = false;
+    dlog('SUAUTO', `${targetId} 5s 内没等到 su 的密码提示 → 已解除抑制`);
+  }, 5000);
+  // 保存的 root 密码已经被服务端拒过多次(现场:30 秒内点了 6 次「切换 root」= 6 连发错密码),
+  // 再自动发就是 pam_faillock 锁号 → 改成弹框让用户手输这一次(密码可能改了/本来存错了)。
+  if (savedPw && tab.suAutoBlocked) {
+    tab.suAutoPw = null;
+    setStatus('root 密码之前被拒绝过,不再自动发送;请手动输入', 'var(--orange)');
+    showPrompt({
+      title: '切换 root（su - root）',
+      label: 'root 密码（上次保存的密码被服务端拒绝,请重新输入）',
+      password: true,
+      rememberLabel: '记住到本会话（下次一键自动切换）',
+      onOk: (pw, remember) => {
+        tab.suPending = false;
+        tab.suArmedByMenu = false;
+        if (tab.suPendingTimer) { clearTimeout(tab.suPendingTimer); tab.suPendingTimer = null; }
+        if (pw) window.api.sshWrite(targetId, pw + '\r', { noLog: true });
+        if (remember && pw) {
+          tab.suFails = 0;       // 用户重新确认过密码 → 允许下一轮自动切换
+          tab.suAutoBlocked = false;
+          saveSuPassword(tab.session, pw, tab);
+        }
+      },
+      onCancel: () => {
+        tab.suPending = false;
+        tab.suArmedByMenu = false;
+        if (tab.suPendingTimer) { clearTimeout(tab.suPendingTimer); tab.suPendingTimer = null; }
+        window.api.sshWrite(targetId, '\x03');
+        setStatus('已取消切换 root', 'var(--text-dim)');
+      },
+    });
+    return;
+  }
   if (savedPw) {
     // 已保存 root 密码:交给负责检测 Password: 的回收逻辑自动发送,不再弹框打断
     tab.suAutoPw = savedPw;
@@ -10500,11 +10560,19 @@ function switchToRoot(sessionId) {
     rememberLabel: '记住到本会话（下次一键自动切换）',
     onOk: (pw, remember) => {
       tab.suPending = false;
+      tab.suArmedByMenu = false;
+      if (tab.suPendingTimer) { clearTimeout(tab.suPendingTimer); tab.suPendingTimer = null; }
       if (pw) window.api.sshWrite(targetId, pw + '\r', { noLog: true }); // 密码不进会话日志/录制
-      if (remember && pw) saveSuPassword(tab.session, pw, tab); // 勾选“记住”→ 保存到会话(加密入库)
+      if (remember && pw) {
+        tab.suFails = 0; // 用户重新确认过 root 密码 → 允许下一轮自动切换
+        tab.suAutoBlocked = false;
+        saveSuPassword(tab.session, pw, tab); // 勾选“记住”→ 保存到会话(加密入库)
+      }
     },
     onCancel: () => {
       tab.suPending = false;
+      tab.suArmedByMenu = false;
+      if (tab.suPendingTimer) { clearTimeout(tab.suPendingTimer); tab.suPendingTimer = null; }
       window.api.sshWrite(targetId, '\x03'); // 用户取消 → Ctrl+C 中止 su,不留密码提示卡在终端
       setStatus('已取消切换 root', 'var(--text-dim)');
     },
@@ -11861,6 +11929,75 @@ function langToEncoding(lang) {
   return 'utf8'; // utf8/C/POSIX/未知 → 默认 utf8(安全)
 }
 
+// ===== AUTO-PASSWORD-GUARD:BEGIN =====
+// 「这个 Password: 该不该自动发密码」的纯判定逻辑。
+// verify-autopw-guard.js 直接切这段做 eval 断言(改动时**必须保留 marker 与函数签名**)。
+//
+// 现场日志(2026-11-21)暴露的两个坑:
+//  ① 服务器在**登录之后**再要密码(设备/网关二级认证、su、sudo…),AUTOFILL 一律把"会话登录密码"
+//     发出去 —— 手打 `su - root` 时 root 的提示收到的是 manager 的密码,服务端只回
+//     `su: Authentication failure`;同一台机一次会话里被连发 5 次(15:13:04~15:13:48),
+//     每次都失败。RHEL/CentOS 上反复密码错会触发 pam_faillock 把账号锁 15 分钟(现场最怕这个)。
+//  ② 失败后没有任何熔断:重连一次就再发一次,密码错 = 一直扣服务端失败次数。
+//
+// 约定:
+//  - su 类提示(su / sudo su / /usr/bin/su)只认 su_password,绝不发登录密码;
+//  - 单次连接内自动发送次数有上限(AUTO_PW_MAX_SENDS),超了停手并说明原因;
+//  - 看到认证失败字样(authentication failure / sorry, try again …)累计两次即熔断本标签;
+//  - su 密码被拒单独计数(su: Authentication failure):现场用户 30 秒内点了 6 次「切换 root」,
+//    root 密码错就是 6 连发 —— 同样会触发 pam_faillock 把 root 锁掉。
+const AUTO_PW_MAX_SENDS = 2; // 一次连接里最多自动发几次(1 次正常 + 1 次重试)
+const AUTO_PW_MAX_FAILS = 2; // 本标签累计认证失败几次就彻底停手
+const SU_MAX_FAILS = 2; // root 密码被拒几次就不再自动发送(手动输入不受影响)
+// `sudo su -`、`sudo -u root /bin/su -` 都算 su 语境(取 sudo 后最多 3 个词/选项作前缀);
+// `sudo -i` / `sudo apt update` 不算 —— 那些提示要的是**当前用户的密码**(登录密码),不是 root 密码。
+const SU_PROMPT_RE = /^\s*(?:sudo\s+(?:-\S+\s+|\S+\s+){0,3})?(?:\S*\/)?su(?:\s|$)/;
+const AUTH_FAIL_RE = /(?:authentication failure|sorry, try again|incorrect password|permission denied|authentication token (?:manipulation|failure))/i;
+// su 自己的失败文案(shadow-utils)。分得开才知道该扣哪个计数器:把 su 的失败算到登录密码头上,
+// 会把本来正常的自动填充场景(设备/网关二次认证)一起熔断掉。
+const SU_FAIL_RE = /(?:^|[\s>#\]\$])su:\s*(?:authentication failure|incorrect password|permission denied)/i;
+function promptOwnerIsSu(cmd) {
+  const s = String(cmd == null ? '' : cmd);
+  if (!s) return false;
+  return SU_PROMPT_RE.test(s);
+}
+function authFailedText(text) {
+  return AUTH_FAIL_RE.test(String(text == null ? '' : text));
+}
+function authFailScope(text) {
+  const s = String(text == null ? '' : text);
+  if (!authFailedText(s)) return 'none';
+  return SU_FAIL_RE.test(s) ? 'su' : 'other';
+}
+function autoFillVerdict(st) {
+  const s = st || {};
+  const max = Number.isFinite(s.maxSends) ? s.maxSends : AUTO_PW_MAX_SENDS;
+  if (s.blocked) return { send: false, reason: 'blocked' };
+  if ((s.sends || 0) >= max) return { send: false, reason: 'capped' };
+  if (promptOwnerIsSu(s.lastCmd)) return { send: false, reason: 'su' };
+  return { send: true, reason: 'ok' };
+}
+// root 密码该不该自动发(菜单「切换 root」与手打 su 共用):被拒到阈值就停手,只允许手动输入
+function suAutoVerdict(st) {
+  const s = st || {};
+  if (s.blocked) return { send: false, reason: 'blocked' };
+  if ((s.fails || 0) >= SU_MAX_FAILS) return { send: false, reason: 'blocked' };
+  return { send: true, reason: 'ok' };
+}
+// 跳过自动填充时给用户一句人话(不同原因说法不同,别让用户以为又是个哑 bug)
+function autoFillSkipHint(reason) {
+  if (reason === 'su') return '这是 su 的 Password: 提示,要的是 root 密码(不会自动发送登录密码);右键「🔐 切换 root」可一键切换';
+  if (reason === 'blocked') return '密码刚被服务端拒绝,已停止自动填充(避免反复失败把账号锁掉);确认密码后请手动输入';
+  if (reason === 'capped') return `自动填充已发 ${AUTO_PW_MAX_SENDS} 次仍失败 → 已停止,请确认会话密码后手输`;
+  return '';
+}
+// root 密码被拒后的说明(su 专用)
+function suSkipHint(reason) {
+  if (reason === 'blocked') return 'root 密码连续被拒 → 已停止自动发送(防止账号被 pam_faillock 锁);请手动输入正确密码';
+  return '';
+}
+// ===== AUTO-PASSWORD-GUARD:END =====
+
 window.api.onSshData((sessionId, data) => {
   const t = state.tabs.get(sessionId);
   if (!t) return;
@@ -11889,21 +12026,44 @@ window.api.onSshData((sessionId, data) => {
     if (typeof data === 'string') dlog('RECV', `${sessionId} +${data.length}B ${JSON.stringify(data.slice(0, 60))}${data.length > 60 ? '…' : ''}`);
     else dlog('RECV', `${sessionId} +${data.length}B [${Array.from(data.slice(0, 12)).map((b) => b.toString(16).padStart(2, '0')).join(' ')}${data.length > 12 ? ' …' : ''}]`);
   }
+  // ---- 密码提示检测:自动填充 / su 自动填充共用**同一份**解码结果 ----
+  // 两个分支以前各自用 t.autoPwDec 做 stream 解码:先解码的消费掉流状态,后解码的拿到空串,
+  // 症状是"SUAUTO 明明该发却不发"(实测日志里 su 密码有时发不出去)。现在只解码一次。
+  let promptChunk = null;
+  const decodePromptChunk = () => {
+    if (promptChunk !== null) return promptChunk;
+    promptChunk = '';
+    if (typeof data === 'string') { promptChunk = data; return promptChunk; }
+    try {
+      if (!t.autoPwDec) t.autoPwDec = new TextDecoder();
+      promptChunk = t.autoPwDec.decode(new Uint8Array(data), { stream: true });
+    } catch { promptChunk = ''; }
+    return promptChunk;
+  };
   // ---- 自动填充密码:终端出现 Password:/password: 提示时,发送该会话保存的密码 ----
   // 只对 SSH 会话启用(Telnet 的 login:/password: 自动登录已在主进程处理,避免重复发密码);
   // 密码只发送、绝不写入调试日志/命令记录。
+  // 发之前先过 AUTO-PASSWORD-GUARD:su 的提示、失败过的连接、发够次数的一律不发(见上方纯函数)。
   if ((t.session.protocol || 'ssh') !== 'telnet' && t.session && t.session.password &&
       state.settings.autoFillPassword !== false && !t.suPending) {
-    const raw = typeof data === 'string' ? data : (t.autoPwDec || (t.autoPwDec = new TextDecoder())).decode(new Uint8Array(data), { stream: true });
+    const raw = decodePromptChunk();
     if (raw) {
       // 剥 ANSI 转义(颜色/光标)+ 回车,避免打断"以 password: 结尾"的匹配
       t.autoPwBuf = ((t.autoPwBuf || '') + raw.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').replace(/\r/g, '')).slice(-120);
       const promptEnd = /(?:^|[^\w])(?:[Pp]assword|[Pp]asswd)\s*(?:for\s+\S+)?\s*[:：]\s*$/.test(t.autoPwBuf);
       if (promptEnd && !t.autoPwSent) {
         t.autoPwSent = true; // 同一提示分块到达时只发一次
-        dlog('AUTOFILL', `${sessionId} 检测到密码提示,自动发送(长度 ${t.session.password.length},不记明文)`);
-        // noLog:自动填充的是密码 → 不进会话日志/录制(主进程还有"含密码即跳过"的兜底)
-        window.api.sshWrite(sessionId, t.session.password + '\r', { noLog: true });
+        const verdict = autoFillVerdict({ blocked: t.autoPwBlocked, sends: t.autoPwSends, lastCmd: t.lastCmd });
+        if (verdict.send) {
+          t.autoPwSends = (t.autoPwSends || 0) + 1;
+          dlog('AUTOFILL', `${sessionId} 检测到密码提示,自动发送(本次连接第 ${t.autoPwSends}/${AUTO_PW_MAX_SENDS} 次,长度 ${t.session.password.length},不记明文)`);
+          // noLog:自动填充的是密码 → 不进会话日志/录制(主进程还有"含密码即跳过"的兜底)
+          window.api.sshWrite(sessionId, t.session.password + '\r', { noLog: true });
+        } else {
+          dlog('AUTOFILL', `${sessionId} 跳过自动填充(${verdict.reason}) lastCmd=${JSON.stringify(String(t.lastCmd || '').slice(0, 40))}`);
+          const hint = autoFillSkipHint(verdict.reason);
+          if (hint) setStatus(hint, 'var(--orange)');
+        }
       } else if (!promptEnd) {
         t.autoPwSent = false; // 提示后收到其它输出(密码被接受/命令结果)→ 武装好等下一次提示
       }
@@ -11911,17 +12071,39 @@ window.api.onSshData((sessionId, data) => {
   }
   // ---- 切换 root(su):已保存 root 密码时,检测到 Password: 自动发送 root 密码 ----
   // 与上面 autoFillPassword 独立:savedPw 触发“不弹框”的自动切换,密码是 su_password(不是登录密码)。
+  // 手打 `su - root`(没走右键菜单)也走这条路:会话里存了 su_password 就用它,绝不发登录密码。
+  if (!t.suAutoPw && !t.suPending && !t.suAutoPassSent && t.session && t.session.su_password &&
+      promptOwnerIsSu(t.lastCmd)) {
+    t.suAutoPw = t.session.su_password;
+    t.suAutoBuf = '';
+  }
   if (t.suAutoPw && !t.suAutoPassSent) {
-    const raw = typeof data === 'string' ? data : (t.autoPwDec || (t.autoPwDec = new TextDecoder())).decode(new Uint8Array(data), { stream: true });
+    const raw = decodePromptChunk();
     if (raw) {
       t.suAutoBuf = ((t.suAutoBuf || '') + raw.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').replace(/\r/g, '')).slice(-120);
       if (/(?:^|[^\w])(?:[Pp]assword|[Pp]asswd)\s*(?:for\s+\S+)?\s*[:：]\s*$/.test(t.suAutoBuf)) {
+        // 先取快照再改状态:下面要知道"这次是被菜单置位的还是刚手敲 su"。
+        const byMenu = !!t.suArmedByMenu;
+        const suCtx = byMenu || promptOwnerIsSu(t.lastCmd);
         t.suAutoPassSent = true;
         t.suPending = false; // 密码已发送,解除抑制(恢复后续正常的 autoFillPassword)
+        if (t.suPendingTimer) { clearTimeout(t.suPendingTimer); t.suPendingTimer = null; }
         const pw = t.suAutoPw;
         t.suAutoPw = null; // 本次已消费,避免重复发送
-        dlog('SUAUTO', `${sessionId} 检测到 su 的密码提示,自动发送已保存的 root 密码(长度 ${pw.length},不记明文)`);
-        window.api.sshWrite(sessionId, pw + '\r', { noLog: true });
+        t.suArmedByMenu = false;
+        const suVerdict = suAutoVerdict({ blocked: t.suAutoBlocked, fails: t.suFails });
+        // 只在确实是 su 语境(菜单点选 / 刚敲过 su)时发送 —
+        // 否则 suAutoPw 会被后面一个 sudo/passwd 提示误用(root 密码发给别的程序更难排查)。
+        if (pw && suCtx && suVerdict.send) {
+          dlog('SUAUTO', `${sessionId} 检测到 su 的密码提示,自动发送已保存的 root 密码(长度 ${pw.length},不记明文)`);
+          window.api.sshWrite(sessionId, pw + '\r', { noLog: true });
+        } else if (pw && suCtx) {
+          dlog('SUAUTO', `${sessionId} 跳过自动切换(${suVerdict.reason}):root 密码已被拒过`);
+          const hint = suSkipHint(suVerdict.reason);
+          if (hint) setStatus(hint, 'var(--red)');
+        } else {
+          dlog('SUAUTO', `${sessionId} 非 su 语境,丢弃已武装的 root 密码(防止误发给 sudo/passwd)`);
+        }
       }
     }
   }
@@ -11937,6 +12119,27 @@ window.api.onSshData((sessionId, data) => {
       .replace(/\r/g, '');
     t.outTail = ((t.outTail || '') + plain).slice(-200);
     t.atPasswordPrompt = /(?:^|[^\w])(?:[Pp]assword|[Pp]asswd|[Pp]assphrase)\s*(?:for\s+\S+)?\s*[:：]\s*$/.test(t.outTail);
+    // 服务端明确拒绝过密码(authentication failure / sorry, try again …)→ 计数,到顶就熔断。
+    // 现场日志里同一台机连发 5 次错密码,再刷下去就是 pam_faillock 锁号(锁 15 分钟,还得等)。
+    // su 的失败单独扣 root 密码的计数(su: Authentication failure),不影响登录密码的自动填充。
+    const failScope = authFailScope(plain);
+    if (failScope === 'su') {
+      t.suFails = (t.suFails || 0) + 1;
+      dlog('SUAUTO', `${sessionId} root 密码被拒(${t.suFails}/${SU_MAX_FAILS})`);
+      if (t.suFails >= SU_MAX_FAILS && !t.suAutoBlocked) {
+        t.suAutoBlocked = true;
+        t.suAutoPw = null;
+        t.suPending = false;
+        setStatus('root 密码连续被拒 → 已停止自动切换(避免账号被锁);请手动输入正确密码', 'var(--red)');
+      }
+    } else if (failScope === 'other' && !t.autoPwBlocked) {
+      t.autoPwFails = (t.autoPwFails || 0) + 1;
+      dlog('AUTOFILL', `${sessionId} 检测到认证失败(${t.autoPwFails}/${AUTO_PW_MAX_FAILS})`);
+      if (t.autoPwFails >= AUTO_PW_MAX_FAILS) {
+        t.autoPwBlocked = true;
+        setStatus('密码连续被服务端拒绝 → 已停止自动填充(避免触发账号锁定);请确认密码后手动输入', 'var(--red)');
+      }
+    }
     // 远端账号 nologin:Linux 会回 "This account is currently not available." 并立刻关闭连接。
     // 认证本身成功 → 不是网络/堡垒机问题;标记后停止自动重连,给出可操作提示。
     if (!t.noLogin && /This account is currently not available|account is currently not available/i.test(t.outTail)) {

@@ -152,8 +152,10 @@ contextBridge.exposeInMainWorld('api', {
   logOpenDir: () => ipcRenderer.invoke('log:openDir'),
 
   // ---- 剪贴板(复制粘贴用) ----
+  // 写入可以留在 preload(writeText 没有弃用警告);读取必须走主进程 ——
+  // Electron 43 起在渲染进程(含 preload)里 `clipboard.readText()` 会打印弃用警告,后续版本移除。
   copyText: (text) => clipboard.writeText(text),
-  readClipboard: () => clipboard.readText(),
+  readClipboard: () => ipcRenderer.sendSync('app:clipboard-read'),
 
   // ---- 用 WinSCP 打开 SFTP 会话(Windows 可选:本机装了 WinSCP 才可用) ----
   h3cClientDetect: () => ipcRenderer.invoke('h3cClient:detect'), // H3C AccessClient(accessclient://)是否已装

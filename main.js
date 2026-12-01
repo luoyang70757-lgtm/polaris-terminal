@@ -8,7 +8,7 @@
  *   4. --dev 模式下自动拉起本地 mock SSH 服务器(方便没有真实服务器时测试)
  */
 
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, net: electronNet } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, clipboard, net: electronNet } = require('electron');
 const path = require('path');
 const fs = require('fs'); // 读私钥、写导出文件等
 const net = require('net'); // 堡垒机连通性探测(bastion:probe)
@@ -1597,6 +1597,10 @@ ipcMain.handle('ssh:connect', async (_e, { sessionId, opts }) => {
       sshSessions.delete(sessionId);
     });
     conn.on('error', (err) => {
+      // 没有 presence guard 会把**已被取代/早死**的连接的错误打在当前 sessionId 上:
+      // 日志里表现为 stats 先 connected 再冒出好几条 error+closed,渲染层当成新错再排一次重连,
+      // 重连压力翻倍(服务端更容易封 IP)。与下面 conn.on('close') 同口径。
+      if (!sshSessions.has(sessionId)) return;
       broadcast('ssh:status', sessionId, { status: 'error', error: err.message });
     });
 
@@ -2002,6 +2006,12 @@ ipcMain.handle('app:log-dump', () => {
 });
 ipcMain.on('app:log-dlog', (_e, lines) => {
   if (Array.isArray(lines)) appLog.pushDlogLines(lines);
+});
+// 读剪贴板:必须由主进程代读。preload 里直接 `clipboard.readText()` 算"从渲染进程访问剪贴板",
+// Electron 43 起会打印弃用警告(现场日志里就有),后续版本会直接移除。
+// 用 sendSync 而不是 handle 是为了保持 preload 的同步 API(粘贴按钮/⌘V 都是同步路径)。
+ipcMain.on('app:clipboard-read', (e) => {
+  try { e.returnValue = clipboard.readText() || ''; } catch { e.returnValue = ''; }
 });
 
 // 「关于」弹窗:只回版本号(渲染层没有 nodeIntegration,拿不到 app.getVersion())

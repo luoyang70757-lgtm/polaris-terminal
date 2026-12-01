@@ -1,5 +1,40 @@
 # 更新日志
 
+## v1.0.3（未发布）
+
+**修「自动填充把密码发给不该发的提示 / 失败还一直重发」（现场日志 long_text_2151C624）** —— 四个问题：
+
+- ① **登录密码被发给 su 的 `Password:`**：现场 15:17:26、15:18:10 用户手打 `su - root`，远端回 `Password:`，
+  `AUTOFILL` 把 manager 的**登录密码**发了出去 → 服务端只回 `su: Authentication failure`，root 密码根本没用上。
+  菜单「🔐 切换 root」有 `suPending` 保护，手打没有 → 同一功能两条路不一致。
+  **修法**：`tab.lastCmd` 记住刚回车提交的整行（含 ↑ 历史还原），`promptOwnerIsSu()` 认出 `su` / `sudo su -` /
+  `/usr/bin/su`（`sudo -i`、`sudo apt …` 不算：那些要的是当前用户的密码）；su 语境下只认 `su_password`，
+  没有就发一句人话提示，**绝不发登录密码**。
+- ② **密码被拒还无限重发**：现场 15:13:04~15:13:48 同一台机连发 5 次（每次连上→AUTOFILL→2 秒后断开），
+  15:16:52~15:17:20 又点了 6 次「切换 root」（6 连发错 root 密码）。RHEL/CentOS 上反复密码错会触发
+  `pam_faillock` **把账号/root 锁 15 分钟**。**修法**：`AUTO-PASSWORD-GUARD` 区块（纯逻辑）——
+  单次连接自动发送上限 `AUTO_PW_MAX_SENDS=2`；输出里出现 `authentication failure` / `sorry, try again` 等
+  就按 su / 其它**分流计数**，各自 `SU_MAX_FAILS=2` / `AUTO_PW_MAX_FAILS=2` 次后熔断（改弹框手输，不给自动路径）。
+  熔断后状态栏红字说明原因，不再是哑失败。
+- ③ **su 密码有时发不出去**：`AUTOFILL` 与 `SUAUTO` 共用 `t.autoPwDec` 做 stream 解码，先解码的把流状态消费掉，
+  后解码的拿到空串。现在同一块数据只解码一次（`decodePromptChunk()`）。
+- ④ **`suPending` 没有超时**：su 没装/被别名改掉/提示被吞时永远等不到提示 → 之后所有 `Password:` 都不再自动填。
+  加 5s 兜超时（配合 ① 的 `lastCmd` 判定，晚到的提示也不会错发登录密码）。
+
+顺带修掉日志里的两处硬伤：
+
+- **失败连接不回收**：`lib/ssh-client.js` 两处 `conn.on('error')` 现在都 `conn.end()`（现场 5 次
+  `Timed out while waiting for handshake` = 5 个半开 Client，其中一个晚到 2~3 秒才 emit error）；
+  `main.js` 的 `conn.on('error')` 补上 presence guard（与 `close` 同口径），旧连接的错误不再广播成当前会话的错误
+  （否则渲染层把已连上的会话涂成「连接错误」并再排一次重连，重连压力翻倍）。
+- **剪贴板弃用警告**：`preload.js` 里 `clipboard.readText()` 在 Electron 43 会打印弃用警告且后续版本移除，
+  改成走主进程 `app:clipboard-read`（`sendSync`，保持同步 API）。
+
+回归：新增 `verify-autopw-guard.js`（纯 Node **31**，切 `AUTO-PASSWORD-GUARD` 区块 eval + 接线/生命周期断言），
+`run-verify --pure` → **13/13 脚本 356 断言**；e2e 抽查 `verify-autofill-pw` 5/5、`verify-autofill-log-leak` 9/9、
+`verify-su-root` 13/13、`verify-winscp-open` 57/57、`verify-key-forward` 7/7、`verify-ime-deadkey` 9/9、
+`verify-space-composition-flush` 6/6、`verify-debug-log` 9/9、`verify-nologin-hint` 5/5。
+
 ## v1.0.2（2026-11-21）
 
 **修「通过堡垒机连接的主机，WinSCP 打不开 SFTP」** —— 三条独立根因：
