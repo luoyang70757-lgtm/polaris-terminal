@@ -285,3 +285,35 @@ WinSCP 连会话都开不起来。Polaris 自己的 SFTP 面板之所以没这�
   `describeCommand()` 按 `名字=值` 逐项压（`/rawsettings` 里的明文否则会一路进面板日志与 `app-*.log`）。
 - 回归：`verify-winscp-tunnel.js`（20 条纯 Node + `POLARIS_WINSCP_SMOKE=1` 时 3 条真实 WinSCP 冒烟：
   两个 mock SSH 分别当跳板/目标，断言退出码 0 且**跳板侧出现 TCP 转发**）。
+
+### 追加（v1.0.2）：拉起前先探路 + 复合用户名走显式开关
+
+现场反馈：**直连主机正常，通过堡垒机（KoKo）连上的主机 WinSCP 打不开**。两条独立根因：
+
+1. **起始目录是 shell 视角的**：`tab.shellCwd` 来自终端 `cd` 跟踪（资产 shell 视角，如 `/root`），
+   而堡垒机的 SFTP 是 **chroot** 的（KoKo 平台 `sftp_home` 决定，Linux 常见 `/tmp`）。
+   `RemoteDirectory=/root` 在这个 SFTP 视角里不存在 → `OPENDIR` 失败/报目录不存在。
+2. **复合用户名塞 URL**：`JMS用户@协议@账号@资产IP` 有三个 `@`，放进 `sftp://user:pass@host/`
+   要过 `encodeURIComponent` → WinSCP 解析 host/userinfo → WinSCP 解码三道手；
+   口令含 `@ : / # ?` 同样受影响。任一环出偏差都表现为"认证失败/用户名不对"。
+
+修法（都在父子进程里做，不改变"外链"决策）：
+
+- **探路 `main.js resolveSftpTarget(sessionId, wantedPath)`**：在**当前会话自己的 `ssh2` 连接**上
+  `openSftp()`，按 `shellCwd` → `exec pwd`/`%USERPROFILE%` → `.` → `/` 顺序 `readdir`，
+  第一个真能列出来的绝对路径才写进 `RemoteDirectory=`；`readdir` 4s 超时（慢/串行设备上不挂死主进程）。
+  失败（SFTP 通道都开不起来 / 所有候选都列不出）→ **仍拉起**（不带起始目录），
+  返回 `warning` 让状态栏橙色说明原因（不假装成功，也不把用户挡在门外）。
+  它取代了 v1.0.24 的 `resolveSftpHome()`（顺带解决"未知就现探家目录"，不用第二次开通道）。
+- **SCP 会话跳过探路**：SCP 走服务器 `scp` 命令，没有 `readdir` 概念；`resolveScpStart()` 只取 `pwd` 参考。
+- **凭据 `lib/winscp-open.js usesSwitchAuth(username)`**：用户名含 `@ : / \` 时 URL 只留
+  `sftp://网关:端口/`，凭据改用 `-username=` / `-password=` 原样进 argv（WinSCP 官方支持的
+  raw-settings 专用开关）。普通用户名继续走 URL userinfo —— 已实测可用的口径不动。
+  `describeCommand()` 把 `-password=` 也抹成 `***`（用户名保留，便于排障）。
+- **H3C 一次性口令不复用**：从资产列表发起的会话记 `{baseUrl, dev, account}`，点 WinSCP 时用
+  `h3c:accessUrl`（`proto:'ssh'`）现申请一枚新凭证再解码出 `hn/pn/sa/pw`；申请不到仍拉起（老凭证兜底）+ 状态栏说明。
+- **WinSCP 自身日志仍然默认关闭**：`-password=` 若配 `/loglevel=1`，`Parameter:` 行同样会打印明文口令；
+  `POLARIS_WINSCP_LOG=1` / `POLARIS_WINSCP_DEBUG=1` 才开（见 v1.0.24 追加段）。
+- 回归：`verify-winscp-args`（纯 Node，新增 `usesSwitchAuth` 判定、复合用户名 argv 形态、`-password=***` 脱敏）、
+  `verify-winscp-open`（e2e：终端目录在 SFTP 里不存在时换成探路可列目录、存在的目录原样下发、
+  探路失败不塞假目录 + 状态栏说明、复合用户名三条、H3C 新凭证两条）、`verify-sftp-entry`（结构断言换成 `resolveSftpTarget`）。

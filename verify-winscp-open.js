@@ -263,6 +263,8 @@ const bad = (n, e) => { failed++; console.error('  ✗ ' + n + (e ? ' → ' + (e
     else bad('没装 WinSCP 时的提示', String(eNoWin).slice(0, 120));
 
     // 装了 WinSCP:入口成功 → argv 里是这条会话自己的账号密码 + 绝对起始目录
+    // 终端 cd 到 SFTP 视角不存在的 /root/www(堡垒机 chroot 的真实形态):
+    // 主进程探路会改用 mock 的 pwd '/',而不是把这个路径硬塞给 WinSCP
     await evaluate(c, `state.winScp.installed = true; state.settings.winscpProtocol='sftp'; state.tabs.get('${sid}').shellCwd = '/root/www'; true`);
     const nEntry = argvFrames().length;
     const eOk = await evaluate(c, `(async()=>{ await openSftpEntry('${sid}'); return (document.getElementById('toolbar-status')||{}).textContent || ''; })()`);
@@ -278,8 +280,32 @@ const bad = (n, e) => { failed++; console.error('  ✗ ' + n + (e ? ' → ' + (e
       else bad('入口使用的账号密码/起始目录', line.slice(0, 160));
     } else if (entryArgs[0] === 'sftp://admin:admin123@127.0.0.1:' + SSH + '/') ok('入口拉起的是这条会话自己的账号密码');
     else bad('入口使用的账号密码', JSON.stringify(entryArgs));
-    if (!IS_WIN && entryArgs.some((a) => a === 'RemoteDirectory=/root/www')) ok('入口把跟踪到的绝对 cd 目录作为起始目录');
-    else if (!IS_WIN) bad('入口带起始目录', JSON.stringify(entryArgs));
+    // 终端目录在 SFTP 里列不出来(堡垒机 chroot 就是这种)→ 不硬塞,换成探路可用的目录
+    if (entryArgs.some((a) => a === 'RemoteDirectory=/')) ok('终端目录在 SFTP 里不存在时不硬塞,改用探路可列的目录');
+    else bad('末端目录探路替换', JSON.stringify(entryArgs));
+
+    // 终端目录确实存在(/tmp 由 mock 磁盘种子保证存在)→ 原样交给 WinSCP(用户在哪就落哪)
+    const nGood = argvFrames().length;
+    await evaluate(c, `state.tabs.get('${sid}').shellCwd = '/tmp'; true`);
+    await evaluate(c, `(async()=>{ await openSftpEntry('${sid}'); return true; })()`);
+    await sleep(500);
+    const goodArgs = argvFrames().slice(nGood).pop() || [];
+    if (goodArgs.some((a) => a === 'RemoteDirectory=/tmp')) ok('终端目录确实可列时原样作为起始目录(用户在哪就落哪)');
+    else bad('可列目录原样下发', JSON.stringify(goodArgs));
+
+    // SFTP 探路失败(会话已断开)时:仍然拉起(新连接的限制未必一样),但绝不塞假目录,
+    // 并且状态栏要说清"起始目录没能自动确定",不让用户以为一切正常
+    const nDead = argvFrames().length;
+    const eDead = await evaluate(c, `(async()=>{ const keep = state.tabs.get('${sid}'); state.tabs.set('dead-1', Object.assign({}, keep, { sessionId: 'dead-1' })); await openSftpEntry('dead-1'); state.tabs.delete('dead-1'); return (document.getElementById('toolbar-status')||{}).textContent || ''; })()`);
+    await sleep(500);
+    const deadArgs = argvFrames().slice(nDead).pop() || [];
+    if (deadArgs.length && !deadArgs.some((a) => a === 'RemoteDirectory=' + '/root/www') && !deadArgs.some((a) => a.startsWith('RemoteDirectory='))) {
+      ok('探路失败时不塞假起始目录(交给 WinSCP 自己探测)');
+    } else bad('探路失败仍塞了 RemoteDirectory', JSON.stringify(deadArgs));
+    if (/起始目录没能自动确定/.test(String(eDead))) ok('探路失败时状态栏说明原因(不假装成功)');
+    else bad('探路失败的状态栏', String(eDead).slice(0, 160));
+    // 恢复:后面的用例还要用这条正常会话
+    await evaluate(c, `state.tabs.get('${sid}').shellCwd = '/tmp'; true`);
 
     // 协议=scp:URL 换成 scp://,且不再下发 SFTPRealPath(SCP 会话没有这个概念)
     const nScp = argvFrames().length;
@@ -367,7 +393,7 @@ const bad = (n, e) => { failed++; console.error('  ✗ ' + n + (e ? ' → ' + (e
     const payloadRel = JSON.parse(await ev(c, `(function(){ var t=state.tabs.get('${sid}'); t.shellCwd='.'; return JSON.stringify(winScpPayloadFor('${sid}')); })()`) || '{}');
     if (payloadRel.remotePath === '') ok('相对路径 / 未知目录不传给 WinSCP(避免它报目录不存在)');
     else bad('相对路径不传', JSON.stringify(payloadRel));
-    // 起始目录未知时主进程用它现探家目录(exec pwd + readdir 校验),所以 payload 必须带 sessionId
+    // 起始目录未知时主进程用 sessionId 自己探路(exec pwd + readdir 校验),所以 payload 必须带 sessionId
     if (payload.sessionId === sid) ok('payload 带 sessionId(起始目录未知时主进程自己探家目录)');
     else bad('payload 带 sessionId', JSON.stringify(payload.sessionId));
 
@@ -411,6 +437,64 @@ const bad = (n, e) => { failed++; console.error('  ✗ ' + n + (e ? ' → ' + (e
     if (!noAuth.ok && /隧道/.test(String(noAuth.error || ''))) ok('跳板机没密码/私钥 → 明确报错(不静默直连)');
     else bad('跳板机无认证方式应报错', JSON.stringify(noAuth).slice(0, 160));
     await ev(c, `(function(){ var t=state.tabs.get('${sid}'); if (t) t.session.jump=null; return true; })()`);
+    // ---------- 堡垒机复合用户名:凭据不走 URL,改用 -username / -password ----------
+    // URL 里的 @ 是 host 分隔符,复合用户名(`用户@协议@账号@资产IP`)要靠 percent-encode
+    // 再解回来,现场表现就是"认证失败";显式开关原样进 argv,三层 @ 一个都不用解。
+    const beforeWarp = argvFrames().length;
+    const rWarp = JSON.parse(await evaluate(c, `(async()=>JSON.stringify(await window.api.winScpOpen(${JSON.stringify({
+      protocol: 'ssh', host: 'gw.example.com', port: 2222,
+      username: 'jms@ssh@acct@real-host.example', password: 'p@ss:word/1', winscpProtocol: 'sftp',
+    })})))()`));
+    await sleep(400);
+    const fWarp = argvFrames().slice(beforeWarp)[0] || [];
+    if (rWarp.ok && fWarp[0] === 'sftp://gw.example.com:2222/') ok('堡垒机:URL 只留网关地址(不把复合用户名塞进 userinfo)');
+    else bad('堡垒机 URL 形态', JSON.stringify(fWarp));
+    if (fWarp.some((a) => a === '-username=jms@ssh@acct@real-host.example')) ok('堡垒机:复合用户名用 -username 原样传(三个 @ 不编码)');
+    else bad('堡垒机 -username', JSON.stringify(fWarp));
+    if (fWarp.some((a) => a === '-password=p@ss:word/1')) ok('堡垒机:口令用 -password 原样传(含 : / 也不被 URL 破坏)');
+    else bad('堡垒机 -password', JSON.stringify(fWarp));
+    if (!fWarp.some((a) => a.startsWith('/log='))) ok('堡垒机同样默认不写 WinSCP 日志(口令不落盘)');
+    else bad('堡垒机不该有 /log=', JSON.stringify(fWarp));
+
+    // ---------- H3C 堡垒机:一次性口令不复用,拉起前现申请新的 ----------
+    // 现场根因之三:终端连上时已经消费掉那枚 OTP,WinSCP 拿同一枚必然认证失败。
+    // 这里用桩替换 mintBastionSftpCreds 验"新凭证被真的用上了"和"申请不到时如实提示"。
+    await ev(c, `state.winScp.installed = true; true`);
+    const beforeH3c = argvFrames().length;
+    const h3cOpen = await evaluate(c, `(async()=>{
+      const keep = state.tabs.get('${sid}');
+      state.tabs.set('h3c-1', Object.assign({}, keep, { sessionId: 'h3c-1', shellCwd: '',
+        session: Object.assign({}, keep.session, {
+          host: 'gw.example.com', port: 2222, username: 'acct', password: 'OTP-SPENT',
+          h3c: { baseUrl: 'https://bastion.example', dev: 'DEV-1', account: 'acct' }, name: 'edge' }) }));
+      window.__realMint = window.mintBastionSftpCreds;
+      window.mintBastionSftpCreds = async () => ({ ok: true, host: 'gw2.example.com', port: 2222, username: 'acct', password: 'FRESH-OTP' });
+      const r = await window.openSftpEntry('h3c-1');
+      return JSON.stringify({ ok: true, st: (document.getElementById('toolbar-status')||{}).textContent || '' });
+    })()`);
+    await sleep(500);
+    const fH3c = argvFrames().slice(beforeH3c)[0] || [];
+    if (String(fH3c[0] || '').includes('@gw2.example.com:2222/')) ok('H3C:用现申请的网关地址拉起(不是老会话里的)');
+    else bad('H3C 新网关地址', JSON.stringify(fH3c));
+    // 普通用户名(acct)走 URL userinfo 口径,口令在 URL 里;复合用户名才走 -password=
+    if (fH3c.join(' ').includes('FRESH-OTP') && !fH3c.join(' ').includes('OTP-SPENT')) {
+      ok('H3C:用现申请的一次性口令(不复用终端那枚已被消费的)');
+    } else bad('H3C 口令复用', JSON.stringify(fH3c));
+
+    // 申请失败:仍拉起(老凭证),但状态栏必须说清楚,不能假装成功
+    const beforeH3cFail = argvFrames().length;
+    const h3cFail = await evaluate(c, `(async()=>{
+      window.mintBastionSftpCreds = async () => ({ ok: false, error: '堡垒机登录已失效,请先在控制台重新登录' });
+      const r = await window.openSftpEntry('h3c-1');
+      return JSON.stringify({ st: (document.getElementById('toolbar-status')||{}).textContent || '' });
+    })()`);
+    await sleep(500);
+    const fH3cFail = argvFrames().slice(beforeH3cFail)[0] || [];
+    if (fH3cFail.length) ok('H3C 申请不到新凭证时仍拉起(老凭证兜底)');
+    else bad('H3C 申请失败仍该拉起', JSON.stringify(fH3cFail));
+    if (/堡垒机登录已失效/.test(String(h3cFail))) ok('H3C 申请失败时状态栏说明原因');
+    else bad('H3C 申请失败状态栏', String(h3cFail).slice(0, 160));
+    await evaluate(c, `state.tabs.delete('h3c-1'); window.mintBastionSftpCreds = window.__realMint; true`);
 
     // 走渲染层自己的入口(标签右键菜单/按钮调的就是它),返回值 + 状态栏文案一起验
     await ev(c, `state.winScp.installed = true; true`);

@@ -1825,7 +1825,16 @@ ipcMain.handle('winScp:open', async (_e, payload) => {
     }
     // 协议:默认 SFTP;设置里选 SCP 时拼 scp://(绕过 SFTP 子系统,给老设备留路)
     const scheme = String(p.winscpProtocol || 'sftp').toLowerCase() === 'scp' ? 'scp' : 'sftp';
-    const url = winScp.buildSessionUrl(Object.assign({}, p, { scheme }));
+    // 堡垒机复合用户名(`JMS用户@协议@账号@资产IP`,三个 `@`)不再塞进会话 URL:
+    // URL 里的 `@` 是 host 分隔符,只能靠 percent-encode 再让 WinSCP 解回来,
+    // 现场表现就是"认证失败 / 用户名不对"。改用 `-username` / `-password` 原样进 argv,
+    // 口令里的 `@ : / # ?` 也不再依赖解码是否正确。见 lib/winscp-open.js usesSwitchAuth()。
+    const switchAuth = winScp.usesSwitchAuth(p.username);
+    const url = winScp.buildSessionUrl(Object.assign({}, p, {
+      scheme,
+      username: switchAuth ? '' : p.username,
+      password: switchAuth ? '' : p.password,
+    }));
     // WinSCP 自己的会话日志:默认一直写(<数据目录>/logs/winscp-*.log),级别 1(请求级)。
     // 为什么默认开:WinSCP 报「错误码 4 / General failure」这类消息时,只有它自己的日志
     // 能说明**是哪个请求**被服务器拒了(REALPATH? LSTAT? OPENDIR?),否则只能猜。
@@ -1870,20 +1879,36 @@ ipcMain.handle('winScp:open', async (_e, payload) => {
       console.log('[WINSCP] 跳板机隧道已被 POLARIS_WINSCP_TUNNEL=off 关闭,将直连目标(内网主机多半连不上)');
     }
     Object.assign(rawSettings, winScp.parseRawSettings(process.env.POLARIS_WINSCP_RAWSETTINGS));
-    // 知道落在哪个目录(标签的 SFTP 路径 / 跟踪到的 cd 目录)就把起始目录也交过去,
-    // 免得 WinSCP 自己猜(猜错会让用户看到 "目录不存在" 或落到错误位置)。
-    let remotePath = winScp.normalizeRemotePath(p.remotePath);
-    // 起始目录一定给**绝对路径**:不知道就现探一次(exec pwd + readdir 校验,同 sftp:home)。
-    // 不给的话 WinSCP 会先 OPENDIR(".") 找家目录 —— H3C 这类网关对这个请求直接回
-    // "General failure(错误码 4)",即使连接本身没问题也进不去。
-    if (!remotePath && p.sessionId) {
-      const r = await resolveSftpHome(p.sessionId).catch(() => null);
-      remotePath = winScp.normalizeRemotePath(r && r.ok ? r.home : '');
-      if (remotePath) console.log('[WinSCP] 起始目录:探到家目录 ' + remotePath);
+    // 起始目录:优先终端里跟踪到的 cd 路径(shell 视角),但**必须探路验证真能 readdir**。
+    // 通过堡垒机连上的主机这里最容易翻车:终端 pwd 是资产自己的 /root,/home/x,
+    // 而 KoKo/H3C 的 SFTP 是 chroot 的(根可能是 /tmp),直接下发会让 WinSCP 报
+    // 「目录不存在 / 错误码 4」。所以先探路:能列出目录就用它,列不出来就留空交给
+    // WinSCP 自己探测,并把原因显示到状态栏(比让用户对着 WinSCP 的弹窗猜要好)。
+    const wanted = winScp.normalizeRemotePath(p.remotePath);
+    let remotePath = wanted;
+    let probeError = '';
+    if (p.sessionId) {
+      const r = scheme === 'sftp'
+        ? await resolveSftpTarget(p.sessionId, wanted).catch((e) => ({ ok: false, error: (e && e.message) || String(e) }))
+        : await resolveScpStart(p.sessionId, wanted).catch(() => ({ ok: true, path: wanted }));
+      if (r && r.ok && r.path) {
+        remotePath = r.path;
+        if (wanted && remotePath !== wanted) {
+          console.log(`[WinSCP] 终端目录 ${wanted} 在 SFTP 里列不出来,改用已验证目录 ${remotePath}`);
+        }
+      } else {
+        // 探路没得出可用目录:仍然拉起(新连接和当前连接的限制未必一样),但把原因带回界面,
+        // 让用户知道"起始目录没自动定下来",而不是以为一切正常。
+        probeError = (r && r.error) || 'SFTP 探路失败';
+        remotePath = '';
+        try { console.log('[WINSCP] 起始目录未定,交给 WinSCP 自己探测: ' + probeError); } catch { /* ignore */ }
+      }
     }
     if (remotePath) rawSettings.RemoteDirectory = remotePath;
     const args = winScp.buildArgs({
       url,
+      username: switchAuth ? p.username : '',
+      password: switchAuth ? p.password : '',
       privateKey: p.privateKey,
       passphrase: p.passphrase,
       rawSettings,
@@ -1899,63 +1924,75 @@ ipcMain.handle('winScp:open', async (_e, payload) => {
     });
     child.unref();
     try { console.log(`[WINSCP] 已拉起(协议=${scheme}${tunnel ? `, 跳板=${tunnel.jump.host}:${tunnel.jump.port}${tunnel.usedKey ? '(私钥)' : ''}` : ''}): ${show} | rawsettings=${JSON.stringify(winScp.redactRawSettings(rawSettings))}${logPath ? ` | 日志=${logPath}(含口令,勿外发)` : ' | 日志=关闭(要开日志设 POLARIS_WINSCP_LOG=1)'}`); } catch { /* ignore */ }
-    return { ok: true, command: show, tunneled: !!tunnel };
+    return { ok: true, command: show, tunneled: !!tunnel, warning: probeError ? (`起始目录没能自动确定(${probeError})`) : '' };
   } catch (err) {
     return { ok: false, error: err.message };
   }
 });
 
-// 探测 SFTP 默认家目录(v1.0.25 起只有一处调用方:WinSCP 起始目录):
-//   规则(用户要求):优先当前用户家目录;家目录在 SFTP 里不可访问(堡垒机 SFTP 被 chroot)
-//   或不存在时用 /tmp。WinSCP 打开就落在这个目录。
-//   实现:
-//     1. exec 通道执行 pwd / $HOME 拿 shell 视角的真实家目录(如 /root)——SFTP 是
-//        chroot 的,用 SFTP stat 看不到 /root,必须用 exec。
-//     2. 用 SFTP readdir 验证该家目录可访问;能列出 → 用它。
-//     3. 不能(SFTP chroot 看不到家目录,如 KoKo 网关 SFTP 根 = 系统 /tmp)→ 回退 /tmp。
-async function resolveSftpHome(sessionId) {
+// 交给 WinSCP 之前先自己开一次 SFTP 通道探路(v1.0.2)。一次探路同时解决三类现场问题:
+//   ① 通过堡垒机连上的主机,终端里跟踪到的 cd 路径是 **资产 shell 视角** 的(如 /root),
+//      而 KoKo/H3C 的 SFTP 是 chroot 的(根可能是 /tmp),WinSCP 拿这个路径当
+//      RemoteDirectory 就报「目录不存在 / 错误码 4」→ 现在只下发**确实能 readdir** 的目录;
+//   ② SFTP 子系统根本开不起来(网关没开 sftp 协议/拒绝通道)时,不再拉起一个注定失败的
+//      WinSCP,而是把服务器原话显示到状态栏;
+//   ③ 顺带拿到可访问的家目录,不必再单独做一次 home 探测(原 resolveSftpHome 的活)。
+// 候选顺序:wanted(终端 cd 路径)→ exec pwd / %USERPROFILE% → '.' → '/'(chroot 根)。
+// 返回 { ok, path, error }。
+async function resolveSftpTarget(sessionId, wantedPath) {
+  const s = sshSessions.get(sessionId);
+  if (!s || !s.conn) return { ok: false, error: '会话已断开(重新连上这台主机后再试)' };
+  let sftp;
   try {
-    const s = sshSessions.get(sessionId);
-    if (!s || !s.conn) return { ok: false, error: '连接不存在' };
-    // 1. exec 拿真实家目录。pwd 在 Windows cmd.exe 下不存在 → 再探 %USERPROFILE%
-    //    (PowerShell 下 pwd 可用;Linux 上第二探针只会输出字面量,被 normalize 拒绝)
+    sftp = await sshClient.openSftp(s.conn);
+  } catch (e) {
+    return { ok: false, error: 'SFTP 通道打不开: ' + ((e && e.message) || String(e)) + '(网关没开 sftp 协议?或该资产不支持 SFTP;可在 设置→WinSCP 协议 切到 SCP 试试)' };
+  }
+  // readdir 必须有超时:慢/串行设备上这个请求可能一直不回调,主进程会挂住(WinSCP 也拉不起来)
+  const listable = (dir) => new Promise((res2) => {
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; clearTimeout(to); res2(v); } };
+    const to = setTimeout(() => { console.log('[WinSCP] 探路 readdir 超时(视为不可用) ' + dir); finish(false); }, 4000);
+    try { sftp.readdir(dir, (e) => finish(!e)); } catch { finish(false); }
+  });
+  try {
+    const cands = [];
+    const wanted = winScp.normalizeRemotePath(wantedPath);
+    if (wanted) cands.push(wanted);
     let home = await execProbePath(s.conn, 'pwd');
     if (!home) home = await execProbePath(s.conn, 'echo %USERPROFILE%');
-    // 2. 用 SFTP 验证家目录可访问(readdir 能列出才算可用;chroot 下 /root 不可访问)
     if (home) {
-      const sftp = await sshClient.openSftp(s.conn).catch(() => null);
-      try {
-        if (sftp) {
-        // 验证 readdir 必须有超时:慢/串行设备上这个请求可能一直不回调,主进程会一直挂着
-        // (WinSCP 也就拉不起来,用户只看到"点了没反应")。
-        // 超时按"可用"处理(沿用 exec pwd 的结果):宁可让 WinSCP 自己报错,也别无限等。
-        const verifyDir = (dir) => new Promise((res2) => {
-          let done = false;
-          const finish = (v) => { if (!done) { done = true; clearTimeout(to); res2(v); } };
-          const to = setTimeout(() => {
-            console.log('[WinSCP] 家目录校验 readdir 超时(按可用处理) ' + dir);
-            finish(true);
-          }, 8000);
-          try { sftp.readdir(dir, (e) => finish(!e)); } catch { finish(true); }
-        });
-        let ok = await verifyDir(home);
-        let finalHome = home;
-        // 远程是 Windows OpenSSH 时,SFTP 视角常要求 "/C:/Users/x"(带前导斜杠),
-        // 而 exec 拿到的可能是 "C:/Users/x" —— 两种都试一次再回退。
-        if (!ok && /^[A-Za-z]:\//.test(home)) {
-          const alt = '/' + home;
-          if (await verifyDir(alt)) { ok = true; finalHome = alt; }
-        }
-        if (ok) return { ok: true, home: finalHome };
-        }
-      } finally { try { if (sftp) sftp.end(); } catch { /* ignore */ } }
+      cands.push(home);
+      // 远程 Windows OpenSSH:exec 给 "C:/Users/x",SFTP 里是 "/C:/Users/x",两种都试
+      if (/^[A-Za-z]:\//.test(home)) cands.push('/' + home);
     }
-    // 3. 家目录不可访问/拿不到 → 回退 /tmp(SFTP 可访问的常用目录)
-    return { ok: true, home: '/tmp' };
-  } catch (err) {
-    return { ok: false, error: err.message };
-  }
+    cands.push('.', '/');
+    const seen = new Set();
+    for (const d of cands) {
+      if (!d || seen.has(d)) continue;
+      seen.add(d);
+      if (await listable(d)) {
+        // 起始目录必须是绝对路径(WinSCP 的 RemoteDirectory 只认绝对路径)
+        const abs = d === '.' ? '/' : d;
+        if (d !== wanted) console.log(`[WinSCP] 探路可用目录: ${d}${wanted ? `(终端目录 ${wanted} 不可用)` : ''}`);
+        return { ok: true, path: abs };
+      }
+    }
+    return { ok: false, error: 'SFTP 通道能开,但没有任何目录列得出来(服务器 chroot/权限异常;可在 设置→WinSCP 协议 切到 SCP 试试)' };
+  } finally { try { sftp.end(); } catch { /* ignore */ } }
 }
+
+// SCP 会话的起始目录:SCP 不走 SFTP 子系统,没有 readdir 可用,只能拿 shell 的 pwd 当参考
+// (WinSCP 用 `ls -l` 列目录,路径对不对由它自己判断)。拿不到就留空,让它落在家目录。
+async function resolveScpStart(sessionId, wantedPath) {
+  if (wantedPath) return { ok: true, path: wantedPath };
+  const s = sshSessions.get(sessionId);
+  if (!s || !s.conn) return { ok: true, path: '' };
+  let home = await execProbePath(s.conn, 'pwd');
+  if (!home) home = await execProbePath(s.conn, 'echo %USERPROFILE%');
+  return { ok: true, path: winScp.normalizeRemotePath(home) };
+}
+
 // ---------- 全量日志 IPC ----------
 // 必须只注册一次:createWindow() 可能被重复调用(macOS activate / 重复解锁),而
 // ipcMain.handle 对同一 channel 二次注册会抛"Attempted to register a second handler",

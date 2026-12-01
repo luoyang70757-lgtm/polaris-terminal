@@ -1,5 +1,32 @@
 # 更新日志
 
+## v1.0.2（2026-11-21）
+
+**修「通过堡垒机连接的主机，WinSCP 打不开 SFTP」** —— 三条独立根因：
+
+- ① 起始目录是 shell 视角的路径（`tab.shellCwd`），而堡垒机的 SFTP 是 **chroot** 的（KoKo 平台 `sftp_home`，
+  Linux 常见 `/tmp`），`RemoteDirectory=/root` 在 SFTP 视角不存在 → WinSCP `OPENDIR` 失败；
+- ② 复合用户名 `JMS用户@协议@账号@资产IP`（三个 `@`）塞进会话 URL，要过 encode → 解析 → decode 三道手，
+  口令含 `@ : / # ?` 同样受影响，现场表现是"认证失败"；
+- ③ **H3C 堡垒机的口令是一次性的**（`accessclient://` 里的 `pw`=`OTP:…`）：终端连上时已被网关消费，
+  WinSCP 拿同一枚必然认证失败。
+
+修法：
+
+- **拉起前先探路**：`main.js` 新增 `resolveSftpTarget(sessionId, wantedPath)`——在当前会话上开 SFTP 通道，
+  按 `shellCwd` → `exec pwd`/`%USERPROFILE%` → `.` → `/` 顺序 `readdir`，只把**真的列得出来**的绝对路径
+  作为 `RemoteDirectory=`（取代 v1.0.24 的 `resolveSftpHome()`）；探路失败仍拉起（不带起始目录）并把原因显示在状态栏。
+- **凭据改用显式开关**：`lib/winscp-open.js` 新增 `usesSwitchAuth()`，用户名含 `@ : / \` 时 URL 只留
+  `sftp://网关:端口/`，凭据走 `-username=` / `-password=` 原样进 argv（普通用户名继续用老的 URL 口径）；
+  `describeCommand()` 把 `-password=` 也抹成 `***`，WinSCP 自身日志仍默认关闭。
+- **H3C 现申请新口令**：从资产列表发起的 H3C 会话记住 `{baseUrl, dev, account}`，点 WinSCP 时用 `h3c:accessUrl`
+  现申请一条新凭证再解码出 `hn/pn/sa/pw`（一次性口令不复用）；申请不到仍拉起（老凭证兜底）+ 状态栏说明。
+- **与跳板机隧道叠加**：payload 里 `jump`（v1.0.28 的 `Tunnel=1` rawsettings）与 `h3c` 共存，探路与隧道互不干扰。
+- 状态栏先给「正在用 WinSCP 打开…（先验证 SFTP 起始目录）」，SCP 会话跳过探路（SCP 不走 SFTP 子系统）。
+- 回归：`verify-winscp-args` **42**、`verify-winscp-open` **57**（含探路换目录、可列目录原样下发、探路失败不塞假目录、
+  复合用户名、H3C 新口令不复用/申请失败兜底、跳板隧道）、`verify-winscp-tunnel` **20**、`verify-sftp-entry` **31/31**。
+  说明 `docs/release-v1.0.2.md`。
+
 ## v1.0.1（2026-11-18）
 
 **版本号重置**：GitHub 历史 Releases 与 `v*` 标签已清空（27 个 Release / 27 个标签），

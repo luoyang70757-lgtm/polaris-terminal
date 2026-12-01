@@ -181,7 +181,7 @@ v1.0.22 以及 v1.0.24 期间**点 SFTP 默认开内置面板**(`button`),WinSCP
 
 | 改动 | 说明 |
 |---|---|
-| **起始目录一律给绝对路径** | 渲染层知道面板目录/标签 `sftpPath`/跟踪的 `shellCwd` 就用它；**不知道时主进程当场探一次家目录**（`resolveSftpHome`：exec `pwd` → SFTP `readdir` 校验 → 不可访问回退 `/tmp`，与 SFTP 面板同一套逻辑），归一化成绝对路径再当 `RemoteDirectory`。极端情况下连探都失败（连接已断），才回到"不给 `RemoteDirectory`"的老行为 |
+| **起始目录一律给绝对路径** | 渲染层知道面板目录/标签 `sftpPath`/跟踪的 `shellCwd` 就用它；**不知道时主进程当场探一次家目录**（v1.0.24：`resolveSftpHome`，exec `pwd` → SFTP `readdir` 校验 → 不可访问回退 `/tmp`）。**v1.0.26 起改为"先探路再下发"**：`resolveSftpTarget()` 在当前会话上开 SFTP 通道，按 `shellCwd` → `pwd` → `.` → `/` 顺序 `readdir`，只把真能列的绝对路径当 `RemoteDirectory`（堡垒机 chroot 下 shell 路径常常列不出来）；连探路都失败时不给 `RemoteDirectory`，状态栏说明原因 |
 | **WinSCP 日志默认关闭** | `/loglevel=1` 的日志里 `Parameter:` 行是**明文会话 URL（口令 URL 解码后原样）**：`Parameter: sftp://root:OTP%3AtirPq3FdQN6n@host:22/`。默认开着 = 把口令写进 `<数据目录>\logs\winscp-*.log`。要排障就显式 `POLARIS_WINSCP_LOG=1`（级别 1）或 `POLARIS_WINSCP_DEBUG=1`（`*` 全协议包）；两种都含口令，共享前先删文件 |
 
 另外两条结论，免得后人再绕：

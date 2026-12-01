@@ -88,8 +88,13 @@ check(!/sftpSpeedLimitKBps|sftpPanelHeight/.test(renderer), 'renderer 里已无�
 // ---------- ③ WinSCP 链路依旧完整 ----------
 check(/ipcMain\.handle\('winScp:detect'/.test(main) && /ipcMain\.handle\('winScp:open'/.test(main),
   '主进程仍提供 winScp:detect / winScp:open');
-check(/async function resolveSftpHome\(sessionId\)/.test(main), '主进程仍保留家目录探测 resolveSftpHome()');
-check(/sshClient\.openSftp\(s\.conn\)/.test(main), '家目录校验直接开 SFTP 通道(不再依赖已删除的面板缓存)');
+check(/async function resolveSftpTarget\(sessionId, wantedPath\)/.test(main), '拉起前先探路:resolveSftpTarget(sessionId, wantedPath)');
+check(/const listable = \(dir\) => new Promise/.test(main), '探路用 readdir 验证目录真的列得出来(不是拿 shell 路径硬塞)');
+check(/cands.push\('.', '\/'\)/.test(main), '候选目录兜底含 chroot 的 . 与 / 根');
+check(/if \(remotePath\) rawSettings.RemoteDirectory = remotePath/.test(main), '起始目录仍以 RemoteDirectory 传给 WinSCP');
+check(/async function mintBastionSftpCreds\(h3c\)/.test(renderer), 'H3C 会话拉起前现申请一枚新凭证(一次性口令不复用)');
+check(/h3c: devId \? \{ baseUrl:/.test(renderer), 'H3C 会话记住 dev/account/baseUrl(网页里点出来的没有 devId)');
+check(/h3c: s\.h3c \|\| null/.test(renderer), 'payload 带上 h3c 三件套(主进程不碰,渲染层申请凭证用)');
 check(/RemoteDirectory/.test(main) || /RemoteDirectory/.test(read('lib/winscp-open.js')), '起始目录仍以 RemoteDirectory 传给 WinSCP');
 const payload = (renderer.match(/function winScpPayloadFor\(sessionId\) \{[\s\S]*?\n\}/) || [''])[0];
 check(/const remotePath = t\.shellCwd/.test(payload) && /\/\^\\\/\//.test(payload),

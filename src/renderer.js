@@ -8208,6 +8208,10 @@ async function handleAccessClientUrl(acUrl, openSftp, devId, opts) {
     encoding,
     tag_color: '',
     bastionKey: devId ? `h3c-${devId}` : null, // 会话列表按资产断开用
+    // H3C 网关的 password 是**一次性**口令(pw/OTP),终端已经用掉了。再交给 WinSCP 必须
+    // 现申请一枚新的 accessUrl(见 mintBastionSftpCreds);这里记下申请所需的三件套。
+    // 只有从资产列表(H3C API)发起的连接才有 devId,网页里点出来的没有 → 到时如实提示。
+    h3c: devId ? { baseUrl: bastionNativeBaseUrl() || '', dev: String(devId), account } : null,
     // 真实目标主机(token 的 sh):host 是堡垒机网关,所有资产都一样,
     // SFTP/标签展示用它区分是哪台主机(否则两台堡垒主机分不清 SFTP 是谁的)
     displayHost: (info.sh && String(info.sh).trim()) || host,
@@ -10132,6 +10136,9 @@ async function detectH3cClient() {
 //   host/port 是堡垒机网关(KoKo 2222)、username 是复合用户名(jms@ssh@账号@资产IP),
 //   这正是 Polaris 自己连接时用的口径,原样交给 WinSCP 就行。
 //   session.displayHost 只是"展示用"的真实资产地址,不能用来连。
+//   起始目录(remotePath)只是**候选**:主进程拉起前会自己开 SFTP 通道 readdir 验证,
+//   堡垒机 chroot 的情况下 shell 视角的 cd 路径常常列不出来,那里会自动换成可用目录
+//   (见 main.js resolveSftpTarget)。
 function winScpPayloadFor(sessionId) {
   const t = state.tabs.get(sessionId);
   const s = t && t.session;
@@ -10163,13 +10170,59 @@ function winScpPayloadFor(sessionId) {
           passphrase: s.jump.passphrase || '',
         }
       : null,
+    h3c: s.h3c || null,               // H3C 堡垒机会话:拉起前要现申请一枚新口令(见下)
   };
+}
+
+// H3C 堡垒机的口令是**一次性**的:终端连上时那枚 pw 已经被网关消费,WinSCP 再用同一枚
+// 必然认证失败(现场"堡垒机主机打不开 SFTP"的另一条根因)。这里用同一套 H3C API 现申请
+// 一枚新的 accessUrl → 解码拿 hn/pn/sa/pw,专供 WinSCP 用(终端那条连接不受影响)。
+// 失败就返回原因,由调用方决定"回退老凭证 + 提示"还是"直接说清楚"。
+async function mintBastionSftpCreds(h3c) {
+  if (!h3c || !h3c.dev) return { ok: false, error: '这个会话不是从资产列表发起的(没有设备 ID),无法现申请凭证' };
+  const baseUrl = h3c.baseUrl || bastionNativeBaseUrl() || '';
+  if (!baseUrl) return { ok: false, error: '堡垒机地址不知道(先在 🛡 → 🌐 堡垒机 里打开控制台)' };
+  let r = null;
+  try { r = await window.api.h3cAccessUrl({ baseUrl, dev: h3c.dev, account: h3c.account, proto: 'ssh' }); } catch (e) { r = { ok: false, error: e && e.message }; }
+  bastionLog({ ev: 'winscp-accessUrl-res', dev: h3c.dev, ok: !!(r && r.ok), needLogin: !!(r && r.needLogin), error: r && r.error });
+  if (!r || !r.ok) {
+    if (r && r.needLogin) { bastionHandleLoginSignal(r); return { ok: false, error: '堡垒机登录已失效,请先在控制台重新登录' }; }
+    return { ok: false, error: (r && r.error) || '堡垒机没给凭证' };
+  }
+  const url = (r.data && r.data.url) || '';
+  if (url.indexOf('accessclient://') !== 0) return { ok: false, error: '堡垒机没返回有效凭证' };
+  let d = null;
+  try { d = await window.api.bastionDecode(url); } catch (e) { d = { ok: false, error: e && e.message }; }
+  if (!d || !d.ok) return { ok: false, error: (d && d.error) || '凭证解码失败' };
+  const info = d.info || {};
+  const kind = accessClientSessionKind(info);
+  if (kind.kind !== 'ssh') return { ok: false, error: `这次签发的是「${kind.app || kind.kind}」会话,不是 SSH` };
+  const host = String(info.hn || info.sh || '').trim();
+  if (!host || !info.pw) return { ok: false, error: '凭证里缺网关地址或口令' };
+  return { ok: true, host, port: Number(info.pn) || 22, username: info.sa || '', password: info.pw };
 }
 
 async function openSessionInWinScp(sessionId) {
   const sid = sessionId || state.activeSessionId;
   const payload = winScpPayloadFor(sid);
   if (payload.error) { setStatus(payload.error, 'var(--orange)'); return false; }
+  // H3C 堡垒机:老口令是终端消费掉的一次性口令,必须现申请新的(见 mintBastionSftpCreds)
+  let credWarn = '';
+  const h3c = payload.h3c;
+  if (h3c) {
+    setStatus('正在向堡垒机申请新的文件传输凭证…', 'var(--text-dim)');
+    const fresh = await mintBastionSftpCreds(h3c);
+    if (fresh && fresh.ok) {
+      payload.host = fresh.host;
+      payload.port = fresh.port;
+      payload.username = fresh.username || payload.username;
+      payload.password = fresh.password;
+      dlog('WINSCP', '已向堡垒机现申请凭证(一次性口令不复用)');
+    } else {
+      credWarn = (fresh && fresh.error) || '没申请到新凭证';
+      dlog('WINSCP·错误', '申请堡垒机文件传输凭证失败: ' + credWarn);
+    }
+  }
   if (!state.winScp.installed) {
     dlog('WINSCP', '本机未检测到 WinSCP,放弃拉起');
     setStatus('本机没装 WinSCP(装好后重开本窗口即可;自定义安装路径可设环境变量 POLARIS_WINSCP_PATH)', 'var(--orange)');
@@ -10177,7 +10230,10 @@ async function openSessionInWinScp(sessionId) {
   }
   const j = payload.jump;
   // 面板里留一行“交给谁、落在哪”:WinSCP 是否真带上 SFTPRealPath=off 看主进程的 [WINSCP] 行
-  dlog('WINSCP', `交给 WinSCP: ${payload.username}@${payload.host}:${payload.port} 起始目录=${payload.remotePath || '(未定,由 WinSCP 自己落位)'}${j ? ` 经跳板 ${j.host}:${j.port}` : ''}`);
+  dlog('WINSCP', `交给 WinSCP: ${payload.username}@${payload.host}:${payload.port} 起始目录=${payload.remotePath || '(未定,主进程先探路验证)'}${j ? ` 经跳板 ${j.host}:${j.port}` : ''}`);
+  // 主进程要先开 SFTP 通道验证起始目录(慢网关/串行设备最多等几秒),
+  // 这期间给个进行中的状态,别让人以为点了没反应
+  setStatus('正在用 WinSCP 打开…(先验证 SFTP 起始目录)', 'var(--text-dim)');
   const r = await window.api.winScpOpen(payload).catch((e) => ({ ok: false, error: e && e.message }));
   if (!r || !r.ok) {
     dlog('WINSCP·错误', (r && r.error) || '打开失败');
@@ -10186,7 +10242,15 @@ async function openSessionInWinScp(sessionId) {
   }
   if (r.command) dlog('WINSCP', `已拉起: ${r.command}`);
   const t = state.tabs.get(sid);
-  setStatus(`已用 WinSCP 打开「${(t && t.title) || payload.host}」`, 'var(--green)');
+  const title = (t && t.title) || payload.host;
+  // 两类"成功但有话说"的提示合并成一句橙字:①堡垒机新凭证没申请到 ②主进程探路没定下起始目录
+  const warns = [credWarn, r.warning].filter(Boolean);
+  if (warns.length) {
+    dlog('WINSCP', warns.join(' / '));
+    setStatus(`已用 WinSCP 打开「${title}」,但${warns.join(';')}`, 'var(--orange)');
+    return true;
+  }
+  setStatus(`已用 WinSCP 打开「${title}」`, 'var(--green)');
   return true;
 }
 

@@ -223,5 +223,27 @@ t('redactUrl / describeCommand 对 scp:// 同样脱敏(别只防 sftp)', () => {
   assert.ok(!cmd.includes('p@ss') && cmd.includes('scp://u:***@h/'), cmd);
 });
 
+t('usesSwitchAuth 只对含特殊字符的用户名生效(普通用户名走老的 URL 口径)', () => {
+  assert.strictEqual(w.usesSwitchAuth('root'), false);
+  assert.strictEqual(w.usesSwitchAuth(''), false);
+  assert.strictEqual(w.usesSwitchAuth(null), false);
+  assert.strictEqual(w.usesSwitchAuth('admin@ssh@root@10.1.2.3'), true);
+  assert.strictEqual(w.usesSwitchAuth('DOMAIN\\user'), true);
+  assert.strictEqual(w.usesSwitchAuth('u/v'), true);
+});
+t('复合用户名改走 -username / -password:URL 里不再有 userinfo,三层 @ 一个都不用编码', () => {
+  const user = 'jms@ssh@root@10.1.2.3';
+  const url = w.buildSessionUrl({ host: 'gateway', port: 2222 }); // 调用方此时只传 host/port
+  assert.strictEqual(url, 'sftp://gateway:2222/');
+  const args = w.buildArgs({ url, username: user, password: 'p@ss:w/rd#1' });
+  assert.deepStrictEqual(args.slice(0, 3), ['sftp://gateway:2222/', '-username=' + user, '-password=p@ss:w/rd#1']);
+});
+t('describeCommand 把 -password= 也抹成 ***(堡垒机会话不再靠 URL 脱敏)', () => {
+  const cmd = w.describeCommand('C:\\WinSCP.exe', ['sftp://gateway:2222/', '-username=jms@ssh@root@10.1.2.3', '-password=p@ss:w/rd#1']);
+  assert.ok(cmd.includes('-password=***'), cmd);
+  assert.ok(!cmd.includes('p@ss'), cmd);
+  assert.ok(cmd.includes('jms@ssh@root@10.1.2.3'), cmd); // 用户名本身不是秘密,留着便于排障
+});
+
 console.log(`\n结果: ${passed} 通过, ${failed} 失败\n`);
 process.exit(failed ? 1 : 0);
