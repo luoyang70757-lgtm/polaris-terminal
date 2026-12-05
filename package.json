@@ -9,7 +9,7 @@
     "mock": "node mock/mock-server.js",
     "dev": "electron . --dev",
     "clean": "node clean-release.js",
-    "dist": "npm run clean && electron-builder",
+    "dist": "npm run clean && electron-builder && node scripts/sign-mac.js",
     "dev:jms": "node dev/jumpserver/polaris-dev.mjs",
     "dev:jms:smoke": "node dev/jumpserver/smoke-bastion.mjs"
   },
@@ -47,7 +47,10 @@
       "target": [
         "dir"
       ],
-      "category": "public.app-category.developer-tools"
+      "category": "public.app-category.developer-tools",
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "Polaris 需要访问局域网，用于连接内网 SSH/SFTP 主机与堡垒机。"
+      }
     },
     "linux": {
       "target": [

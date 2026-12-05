@@ -36,7 +36,7 @@ POLARIS_LOCK_DIR="$PWD/.polaris-data" ./node_modules/.bin/electron . --dev --no-
 # Windows 用 npm run dev（.bin/electron 是 Unix 脚本，Windows 无法直接执行）
 
 # 编译正式版
-npm run dist   # → release/mac/Polaris.app(macOS，未签名)
+npm run dist   # → release/mac/Polaris.app(macOS，**自动 ad-hoc 签名**；不签的包在 macOS 15 上连不了内网，见第 18 条)
 # Windows(只产出便携版——2026-11-13 用户决定不再发布 NSIS 安装版):
 #   release/Polaris Portable <v>.exe  portable 免安装版(每次启动自解压，较慢)
 npm run dist -- --win
@@ -109,6 +109,11 @@ npm run dist -- --win
    - **失败必须熔断**：`authentication failure` / `sorry, try again` 等按 `su:` 前缀**分流扣分**（su 的错只扣 root 密码，不能把设备/网关二次认证的登录密码填充一起熔断）；`AUTO_PW_MAX_SENDS=2`（每次连接重置）、`AUTO_PW_MAX_FAILS=2`、`SU_MAX_FAILS=2`，到顶就停手 + 状态栏红字。理由：RHEL/CentOS 反复密码错会 `pam_faillock` **锁号 15 分钟**，现场就发生过（30 秒内点 6 次「切换 root」、重连 5 次各发一次错密码）。
    - **解码只做一次**：`decodePromptChunk()` 是唯一入口。两个分支各自用 `t.autoPwDec`（stream 模式）解码时，先解码的消费掉流状态、后解码的拿到空串 → su 密码"有时发不出去"。
    - **`suPending` 要有兜超时**（5s）：su 没装/提示被吞时它会永久抑制 `autoFillPassword`。`autoPwBlocked` / `suAutoBlocked` 故意**不随重连重置**（密码错是账号层面的问题，重连救不了），只能靠用户手输/关闭标签恢复。
+18. **macOS 15「本地网络」隐私限制 → 打包必须签名（v1.0.4 起）**：内网连接报 `connect EHOSTUNREACH ××× - Local (…)` **不等于主机不可达**——macOS 15 会把**未签名** app 的局域网 `connect()` 静默拒掉（errno 65），而且系统设置里那个「本地网络」开关对未签名 app**无效**。实测（同一台机器、同一目标主机）：未签名构建 → `test:connect` 报「端口未开放/拒绝连接」；`codesign --force --deep --sign -`（ad-hoc）后 → 「SSH 服务正常」。同机 `/usr/local/bin/nc`（Homebrew 未签名）报 “No route to host”，`/usr/bin/nc`（Apple 签名）通 —— **拦的是执行文件有没有签名，不是启动方式**（历史说法「双击启动才被拦 / 命令行跑二进制没事 / 日常用『启动Polaris.command』」已作废，别再写回文档或提示）。约定：
+   - `package.json` `build.mac.extendInfo.NSLocalNetworkUsageDescription`（系统授权弹窗文案）；`npm run dist` = clean → electron-builder → **`node scripts/sign-mac.js`**（ad-hoc `--force --deep --sign -` + `--verify --deep --strict`，签失败 `exit 1` —— 绝不悄悄产出在 macOS 15 上连不了内网的包；非 darwin 自动跳过，排障逃生阀 `POLARIS_SKIP_ADHOC_SIGN=1`）。真正分发仍要 Developer ID + notarize，本机无证书时 ad-hoc 是唯一可用路径。
+   - 用户侧：系统设置 → 隐私与安全性 → 本地网络，把 Polaris 打开（**改完要重开 app**）；`main.js ssh:connect` 失败分支（`LAUNCHED_VIA_LAUNCHSERVICES && EHOSTUNREACH`）的提示只留「本地网络授权 / 重新打包」两条路径。
+   - 安装：`ditto` 会保留签名，覆盖后跑一次 `codesign --verify --deep --strict /Applications/Polaris.app` 确认（`xattr -cr` 不会破坏签名）。
+   - 回归 `node verify-mac-localnet.js`（15 条纯 Node：extendInfo / dist 签名链 / sign-mac 行为 / 提示文案 / 本机已装包签名实检；CI Linux 自动跳过实机检查）。
 
 ## 安全约定
 

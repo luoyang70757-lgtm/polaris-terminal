@@ -284,9 +284,9 @@ connectOpts.init({
   onPersistFail: (id, where) => broadcast('settings:trustPersistFail', id, where || ''),
 });
 
-// macOS 双击启动检测:未公证 app 经 LaunchServices(双击/Dock)启动时,系统会限制其局域网访问
-// (连接内网主机报 EHOSTUNREACH);命令行/启动器直接跑二进制则正常。检测启动方式,
-// 连接失败时给用户明确提示,避免误判为"主机不可达"。命令行启动无 XPC_SERVICE_NAME 或不是 application.*
+// macOS 启动方式检测:经 LaunchServices(双击/Dock/open)启动时 XPC_SERVICE_NAME 为 application.*。
+// 用途只剩「连不上时给提示」——macOS 15 的「本地网络」隐私限制与启动方式无关,
+// 拦的是执行文件有没有签名(未签名 = 静默 EHOSTUNREACH,见 scripts/sign-mac.js 与 verify-mac-localnet.js)。
 const LAUNCHED_VIA_LAUNCHSERVICES = process.platform === 'darwin' &&
   !!process.env.XPC_SERVICE_NAME && String(process.env.XPC_SERVICE_NAME).indexOf('application.') === 0;
 
@@ -1610,11 +1610,16 @@ ipcMain.handle('ssh:connect', async (_e, { sessionId, opts }) => {
   } catch (err) {
     console.log('[MAIN] ssh:connect 失败:', err.message); // 日志里能看到失败原因
     closeJump(sessionId); // 目标连接失败也要收掉已开好的跳板隧道(幂等,无跳板时为 no-op)
-    // macOS 双击启动限制:未公证 app 经 LaunchServices 启动时被系统限制局域网访问 → EHOSTUNREACH。
-    // 命令行/启动器直接跑二进制正常。命中时给用户明确提示,别误判成"主机不可达"。
+    // macOS 15「本地网络」隐私限制:未签名的 app 访问局域网会被**静默拒绝**,
+    // connect() 直接返回 EHOSTUNREACH(不像超时,也不是真不可达)。2026-12 实测结论:
+    //   未签名构建 → EHOSTUNREACH;`codesign --sign -`(ad-hoc)后 → 正常连上。
+    // 所以「双击启动才被拦、命令行跑二进制没事」的老说法是错的 —— 拦的是执行文件有没有签名。
+    // 打包已内置 ad-hoc 签名(scripts/sign-mac.js),这里只在连不上时给出可操作的两条路径。
     let error = err.message;
     if (LAUNCHED_VIA_LAUNCHSERVICES && /EHOSTUNREACH|ENETUNREACH/.test(String(err.message || ''))) {
-      error = `${err.message}\n⚠️ 检测到双击启动。macOS 会限制本 app 访问局域网(未公证),请用「启动Polaris.command」或命令行方式启动后重试。`;
+      error = `${err.message}\n⚠️ macOS 拒绝了这次局域网连接(macOS 15「本地网络」隐私限制会把被拒的连接报成 EHOSTUNREACH):\n` +
+        `① 打开 系统设置 → 隐私与安全性 → 本地网络,确认 Polaris 的开关是打开的(改完需重开本 app);\n` +
+        `② 如果本 app 是未签名构建(自编译/覆盖安装),请用 npm run dist 重新打包 —— 它会自动做 ad-hoc 签名,未签名的包系统一律静默拒绝。`;
     }
     return { ok: false, error };
   }

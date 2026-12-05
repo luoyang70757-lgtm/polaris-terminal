@@ -103,6 +103,12 @@ electron-builder 首次打包还会从 GitHub 下载 `winCodeSign` / `nsis` 等�
 ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/ npm run dist
 ```
 
+**macOS 必须带签名**：`npm run dist` 末尾的 `scripts/sign-mac.js` 会给产物做 ad-hoc 签名
+（`codesign --force --deep --sign -`）。这不是可选项——macOS 15 的「本地网络」隐私限制对
+**完全未签名**的 app 一律静默拒绝局域网访问，内网 SSH 会报 `connect EHOSTUNREACH`
+（且系统设置里的开关对它无效）。没有开发者证书时 ad-hoc 就够用；正式分发要 Developer ID + notarize。
+回归：`node verify-mac-localnet.js`。
+
 ## 5. 排障速查
 
 | 现象 | 处理 |
