@@ -9,7 +9,7 @@
     "mock": "node mock/mock-server.js",
     "dev": "electron . --dev",
     "clean": "node clean-release.js",
-    "dist": "npm run clean && electron-builder && node scripts/sign-mac.js",
+    "dist": "node scripts/dist.js",
     "dev:jms": "node dev/jumpserver/polaris-dev.mjs",
     "dev:jms:smoke": "node dev/jumpserver/smoke-bastion.mjs"
   },

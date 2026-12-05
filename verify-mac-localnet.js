@@ -13,7 +13,8 @@
  *
  * 断言:
  *   ① package.json: build.mac.extendInfo.NSLocalNetworkUsageDescription 有内容
- *   ② npm run dist = clean → electron-builder → scripts/sign-mac.js(签不上就失败,不悄悄产出坏包)
+ *   ② npm run dist = scripts/dist.js = clean → electron-builder(参数原样转发) → scripts/sign-mac.js
+ *      (签不上就失败,不悄悄产出坏包;参数必须在 dist.js 里转发,不能靠 npm 追加到最后一条命令)
  *   ③ scripts/sign-mac.js: ad-hoc 签名 + --verify + 非 darwin 跳过 + 失败 exit 1
  *   ④ main.js 失败提示给的是「本地网络」/「npm run dist」两条可操作路径,不再让用户换启动方式
  *   ⑤ 本机 /Applications/Polaris.app 若存在:必须是已签名(未签名的包连不了内网)
@@ -42,12 +43,24 @@ head('① Info.plist 用法说明(系统弹窗文案 / 授权依据)');
 head('② 打包链必须签名');
 {
   const dist = (pkg.scripts || {}).dist || '';
-  if (/electron-builder/.test(dist)) ok('dist 仍然走 electron-builder');
-  else bad('dist 不再调用 electron-builder', dist);
-  if (/node scripts\/sign-mac\.js/.test(dist)) ok('dist 在打包后调用 scripts/sign-mac.js');
-  else bad('dist 没有签名步骤(未签名包在 macOS 15 上连不了内网)', dist);
-  if (/npm run clean/.test(dist)) ok('dist 先清 release(避免旧包残留)');
-  else bad('dist 没有 clean 步骤', dist);
+  if (/node scripts\/dist\.js/.test(dist)) ok('dist 走 scripts/dist.js 统一入口');
+  else bad('dist 没有走 scripts/dist.js', dist);
+  const dp = path.join(ROOT, 'scripts', 'dist.js');
+  if (!fs.existsSync(dp)) bad('scripts/dist.js 不存在');
+  else {
+    const s = fs.readFileSync(dp, 'utf8');
+    if (/electron-builder\/out\/cli\/cli\.js/.test(s)) ok('dist.js 调用 electron-builder');
+    else bad('dist.js 不再调用 electron-builder');
+    if (/process\.argv\.slice\(2\)/.test(s) && /forwarded/.test(s)) ok('dist.js 把命令行参数原样转发给 electron-builder(--win/--publish never 才不会被 npm 追加到签名脚本上)');
+    else bad('dist.js 没有转发参数(CI 的 --publish never 会失效 → tag 构建隐式发布失败)');
+    if (/sign-mac\.js/.test(s)) ok('dist.js 在打包后调用 scripts/sign-mac.js');
+    else bad('dist.js 没有签名步骤(未签名包在 macOS 15 上连不了内网)');
+    if (/clean-release\.js/.test(s)) ok('dist.js 先清 release(避免旧包残留)');
+    else bad('dist.js 没有 clean 步骤');
+  }
+  const wf = path.join(ROOT, '.github', 'workflows', 'build-windows.yml');
+  if (fs.existsSync(wf) && /npm run dist -- --win --publish never/.test(fs.readFileSync(wf, 'utf8'))) ok('Windows CI 用 --publish never 构建(发布统一交给 release job)');
+  else bad('Windows CI 缺少 --publish never(tag 构建会尝试隐式发布并因缺 GH_TOKEN 失败)');
 }
 
 head('③ scripts/sign-mac.js 行为');
