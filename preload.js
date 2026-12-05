@@ -8,6 +8,8 @@
 const { contextBridge, ipcRenderer, clipboard, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
+  // 运行平台(仅读值):渲染层据此裁掉「本机根本没有」的字体预设等平台相关项
+  platform: process.platform,
   // ---- 会话管理(SQLite) ----
   listSessions: () => ipcRenderer.invoke('sessions:list'),
   createSession: (s) => ipcRenderer.invoke('sessions:create', s),

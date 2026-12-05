@@ -561,18 +561,15 @@
         <input type="checkbox" id="set-highlight" />
       </label>
       <label class="field"><span>终端字体大小</span>
-        <input id="set-font-size" type="number" min="9" max="26" value="13" />
+        <input id="set-font-size" type="number" min="9" max="26" value="14" />
       </label>
       <label class="field"><span>界面字体大小(工具栏/会话列表等,与终端字号独立)</span>
         <input id="set-ui-font-size" type="number" min="11" max="20" value="13" />
       </label>
       <label class="field"><span>界面字体(苹果设备默认用 SF Pro / 苹方)</span>
         <select id="set-ui-font-family" class="select">
-          <option value=''>自动(苹果 SF Pro / 苹方 · Windows 雅黑 · Linux Noto)</option>
-          <option value='-apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", "PingFang SC", Arial, sans-serif'>苹果系统字体(SF Pro)</option>
-          <option value='"PingFang SC", "Hiragino Sans GB", "Heiti SC", -apple-system, sans-serif'>苹方(中文,苹果设计)</option>
-          <option value='"Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif'>微软雅黑(Windows)</option>
-          <option value='"Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", sans-serif'>Noto / 思源黑体</option>
+          <!-- 选项由 applyUiFontPresets() 按平台填充(mac: SF Pro/苹方;Windows: 雅黑/思源黑体);这里只放兜底占位 -->
+          <option value=''>自动</option>
           <option value='__custom__'>自定义…(直接输入 font-family)</option>
         </select>
       </label>
@@ -581,22 +578,12 @@
       </label>
       <label class="field"><span>终端字体</span>
         <select id="set-font-family" class="select">
-          <option value='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace'>系统等宽(苹果 ui-monospace / SF Mono)</option>
-          <option value='"SF Mono", SFMono-Regular, Menlo, Consolas, monospace'>SF Mono (macOS 默认)</option>
-          <option value='Monaco, Menlo, Consolas, monospace'>Monaco (macOS 经典)</option>
-          <option value='Menlo, Consolas, "Courier New", monospace'>Menlo (macOS)</option>
-          <option value='Consolas, Menlo, "Courier New", monospace'>Consolas (Windows)</option>
-          <option value='"Courier New", Menlo, Consolas, monospace'>Courier New</option>
-          <option value='"JetBrains Mono", Menlo, Consolas, monospace'>JetBrains Mono</option>
-          <option value='"Fira Code", Menlo, Consolas, monospace'>Fira Code</option>
-          <option value='"Cascadia Code", Consolas, monospace'>Cascadia Code</option>
-          <option value='Meslo, Menlo, Consolas, monospace'>Meslo</option>
-          <option value='"Source Code Pro", Menlo, Consolas, monospace'>Source Code Pro</option>
-          <option value='"Ubuntu Mono", Menlo, Consolas, monospace'>Ubuntu Mono</option>
-          <option value='"DejaVu Sans Mono", Menlo, Consolas, monospace'>DejaVu Sans Mono</option>
-          <option value='"CaskaydiaCove Nerd Font", Menlo, Consolas, monospace'>CaskaydiaCove Nerd Font</option>
-          <option value='"JetBrainsMono Nerd Font", Menlo, Consolas, monospace'>JetBrainsMono Nerd Font</option>
-          <option value='__custom__'>自定义…(直接输入 font-family)</option>
+          <!-- 选项由 applyFontPresets() 按当前平台填充(Windows 只留 Consolas/Lucida Console/Courier New/Cascadia,
+               macOS 只留 Monaco/Menlo/SF Mono,Linux 只留 DejaVu/Liberation/Ubuntu);这里只放兜底占位 -->
+          <option value="Consolas, &quot;Lucida Console&quot;, &quot;Courier New&quot;, monospace">Consolas (Windows)</option>
+          <option value="Monaco, Menlo, &quot;SF Mono&quot;, monospace">Monaco (macOS)</option>
+          <option value="&quot;DejaVu Sans Mono&quot;, &quot;Liberation Mono&quot;, monospace">DejaVu Sans Mono (Linux)</option>
+          <option value="__custom__">自定义…(直接输入 font-family)</option>
         </select>
       </label>
       <label class="field" id="set-font-family-custom-wrap" style="display:none"><span>自定义字体名</span>

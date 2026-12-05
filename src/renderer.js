@@ -31,7 +31,7 @@ const WebglAddonClass = (window.WebglAddon && window.WebglAddon.WebglAddon) || w
 // 启动计时起点(调试日志 BOOT 埋点用,排查"打开慢"问题)
 const __bootT0 = performance.now();
 
-// ---- 主题预设(10 套精选;参考 Tabby / iTerm2 的配色库)----
+// ---- 主题预设(11 套精选;参考 Tabby / iTerm2 的配色库 + cube-shell 同款 Tango)----
 // term = 终端配色;ansi = 该主题的 ANSI 16 色板(官方色板优先,未设置兜底 DEFAULT_ANSI)
 // UI 变量统一由 deriveUiTokens 从 term 配色按 appearance 派生(单一事实来源),不再手写 css
 // 配色来源:Tabby 社区配色方案(tabby-community-color-schemes,MIT License,Copyright © 2017 Tabby
@@ -39,8 +39,24 @@ const __bootT0 = performance.now();
 // UI 外壳(面板/边框/悬停/次要文字)仍由 deriveUiTokens 从 bg/fg 派生,风格与原来一致。
 // 换配色只改这里;THEME_ALIASES 负责把老用户存的旧键迁移到新键(见下方)。
 const THEMES = {
+  // 默认主题 = cube-shell(PySide6 + PyQtDarkTheme)的开箱外观:
+  //   终端色板 = qtermwidget 自带 Tango.colorscheme(黑底白字 + 经典 16 色)
+  //   外壳 = PyQtDarkTheme dark(#202124/#3f4042/#e4e7eb)+ cube-shell setDarkTheme 的 primary #00A1FF
+  tango: {
+    name: "探戈 Tango(cube-shell 默认)", appearance: 'dark',
+    term: { background: '#000000', foreground: '#ffffff', cursor: '#ffffff', selectionBackground: '#204a87', selectionForeground: '#ffffff' },
+    ansi: ['#000000', '#cc0000', '#4e9a06', '#c4a000', '#3465a4', '#75507b', '#06989a', '#d3d7cf', '#555753', '#ef2929', '#8ae234', '#fce94f', '#729fcf', '#ad7fa8', '#34e2e2', '#eeeeec'],
+    // 外壳不走 derive(纯黑 bg 派生出来是一片 #0d0d0d,和 cube-shell 的灰蓝外壳差太远),
+    // 直接钉 qdarktheme dark 的实测值;--accent-rgb 供 styles.css 里的 rgba() 辉光跟随强调色
+    css: {
+      '--bg': '#202124', '--bg-panel': '#202124', '--bg-panel-2': '#1f2023',
+      '--bg-hover': '#2a2b2f', '--border': '#3f4042', '--input-bg': '#3f4042',
+      '--text': '#e4e7eb', '--text-dim': '#9aa0a6',
+      '--accent': '#00a1ff', '--accent-hover': '#66b5ff', '--accent-rgb': '0, 161, 255',
+    },
+  },
   tokyonight: {
-    name: "夜色 Tokyo Night(默认)", appearance: 'dark',
+    name: "夜色 Tokyo Night", appearance: 'dark',
     term: { background: '#1a1b26', foreground: '#c0caf5', cursor: '#c0caf5', selectionBackground: '#54586e', selectionForeground: '#c0caf5' },
     ansi: ['#15161e', '#f7768e', '#9ece6a', '#e0af68', '#7aa2f7', '#bb9af7', '#7dcfff', '#a9b1d6', '#414868', '#f7768e', '#9ece6a', '#e0af68', '#7aa2f7', '#bb9af7', '#7dcfff', '#c0caf5'],
   },
@@ -94,14 +110,83 @@ const THEMES = {
 // 旧主题键 → 新主题键(v1.0.8 把 10 套自研配色换成 Tabby/iTerm2 精选配色):
 // 老用户 localStorage 里存的是旧键,这里做一次性映射,避免升级后主题被重置成默认。
 const THEME_ALIASES = {
-  dark: 'tokyonight',        // 原「深空」→ 夜色 Tokyo Night(同为深色默认)
+  dark: 'tango',             // 原「深空」(老默认深色)→ 新默认 Tango(cube-shell 同款)
   light: 'github',           // 原「极简白」→ GitHub 浅
   termiusDark: 'oneHalfDark',   // 原「Graphite 深」→ 半深 One Half
   termiusLight: 'oneHalfLight', // 原「Mist 浅」→ 半浅 One Half
   catppuccinMocha: 'iceberg',   // 原「Truffle 摩卡」→ 冰山 Iceberg
   // solarizedDark / nord / dracula / gruvboxDark / rosePine:同名保留,无需映射
 };
-const DEFAULT_THEME = 'tokyonight';
+const DEFAULT_THEME = 'tango';
+// ---- 终端字体预设(按当前平台裁剪) ----
+// 原则:只列「该平台开箱就有」的等宽字体,不摆本机根本没装的字体名(想用自装字体走下拉末尾的「自定义…」)。
+//  - Windows:Consolas / Lucida Console / Courier New(系统自带)+ Cascadia Mono(Win11 的 Windows Terminal 自带)
+//  - macOS:Monaco / Menlo / SF Mono(系统自带)
+//  - Linux:DejaVu Sans Mono / Liberation Mono / Ubuntu Mono(主流发行版自带)
+// 默认值与 cube-shell 对齐:Windows → Consolas、macOS → Monaco(即其 conf/theme.json 的 font 值),字号统一 14。
+const APP_PLATFORM = (() => {
+  const p = (window.api && window.api.platform) || '';
+  if (p) return p;
+  const nav = `${navigator.platform || ''} ${navigator.userAgent || ''}`; // 无 preload 平台信息时退化(仅兜底)
+  return /Windows|Win32/i.test(nav) ? 'win32' : /Mac/i.test(nav) ? 'darwin' : 'linux';
+})();
+const FONT_PRESET_TABLES = {
+  win32: {
+    default: 'Consolas, "Lucida Console", "Courier New", monospace',
+    options: [
+      ['Consolas (cube-shell 默认,Windows 自带)', 'Consolas, "Lucida Console", "Courier New", monospace'],
+      ['Consolas', 'Consolas, "Courier New", monospace'],
+      ['Lucida Console', '"Lucida Console", Consolas, monospace'],
+      ['Courier New', '"Courier New", Consolas, monospace'],
+      ['Cascadia Mono (Windows Terminal)', '"Cascadia Mono", "Cascadia Code", Consolas, monospace'],
+    ],
+  },
+  darwin: {
+    default: 'Monaco, Menlo, "SF Mono", monospace',
+    options: [
+      ['Monaco (cube-shell 默认,macOS 自带)', 'Monaco, Menlo, "SF Mono", monospace'],
+      ['系统等宽(SF Mono)', 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace'],
+      ['Monaco', 'Monaco, Menlo, monospace'],
+      ['Menlo', 'Menlo, Monaco, monospace'],
+    ],
+  },
+  linux: {
+    default: '"DejaVu Sans Mono", "Liberation Mono", "Ubuntu Mono", monospace',
+    options: [
+      ['DejaVu Sans Mono (默认)', '"DejaVu Sans Mono", "Liberation Mono", "Ubuntu Mono", monospace'],
+      ['Liberation Mono', '"Liberation Mono", "DejaVu Sans Mono", monospace'],
+      ['Ubuntu Mono', '"Ubuntu Mono", "DejaVu Sans Mono", monospace'],
+    ],
+  },
+};
+function fontPresetsFor(platform) { return FONT_PRESET_TABLES[platform] || FONT_PRESET_TABLES.linux; }
+
+// 界面字体预设同样按平台裁剪:Windows 只留雅黑/思源黑体,苹果只留 SF Pro/苹方(mac 上摆「微软雅黑」也是同样的问题)
+const UI_FONT_PRESET_TABLES = {
+  win32: [
+    ['自动(Windows 雅黑 · 思源黑体)', ''],
+    ['微软雅黑(Windows)', '"Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif'],
+    ['思源黑体 / Noto', '"Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei UI", sans-serif'],
+  ],
+  darwin: [
+    ['自动(苹果 SF Pro / 苹方)', ''],
+    ['苹果系统字体(SF Pro)', '-apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", "PingFang SC", Arial, sans-serif'],
+    ['苹方(中文,苹果设计)', '"PingFang SC", "Hiragino Sans GB", "Heiti SC", -apple-system, sans-serif'],
+  ],
+  linux: [
+    ['自动(Linux Noto / 思源黑体)', ''],
+    ['Noto / 思源黑体', '"Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", sans-serif'],
+  ],
+};
+function uiFontPresetsFor(platform) { return UI_FONT_PRESET_TABLES[platform] || UI_FONT_PRESET_TABLES.linux; }
+const DEFAULT_FONT_FAMILY = fontPresetsFor(APP_PLATFORM).default;
+const DEFAULT_FONT_SIZE = 14;                      // cube-shell font_size
+// v3 及之前的终端字体默认值 + v4 开发期的两条候选链(都视为「老默认」,迁移时换成当前平台默认)
+const LEGACY_DEFAULT_FONT_FAMILIES = new Set([
+  '"SF Mono", Menlo, Consolas, "Courier New", monospace', // v3 默认
+  'Monaco, "JetBrains Mono", "Fira Code", "Source Code Pro", Consolas, Menlo, "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace', // 中途尝试过的一条链
+  '"JetBrains Mono", "Fira Code", "Source Code Pro", Consolas, Monaco, Menlo, "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace',
+]);
 
 // 主题键归一化:旧键 → 新键;未知/已删主题 → 默认主题(不抛错,渲染不被坏配置拖死)
 function normalizeThemeId(id) {
@@ -620,7 +705,7 @@ const state = {
   activeGroupId: null,   // 当前"选中"的分组(点了某个分组后,全选只针对该组;null=全选所有)
   selectedForBatch: new Set(), // 多选用于批量操作的会话 id 集合
   settings: {            // 应用设置(存 localStorage)
-    theme: 'tokyonight', // 主题名(对应 THEMES 的键;旧键经 THEME_ALIASES 迁移)
+    theme: 'tango',      // 主题名(对应 THEMES 的键;默认与 cube-shell 一致;旧键经 THEME_ALIASES 迁移)
     highlight: true,     // 终端关键字高亮开关
     highlightKeywords: ['error', 'warning', 'fail', 'failed', 'fatal'],
     outputFilters: [],           // 终端输出过滤条件列表: [{ id, kw, on }],可多选启用
@@ -632,14 +717,14 @@ const state = {
     aiFormat: 'anthropic',      // (兼容旧数据)
     aiVendors: {},       // 多厂商配置: 厂商名 -> { url, key, format, model, models[] },每家独立互不影响
     aiActiveVendor: '',  // 当前激活的厂商名(AI 对话用这家)
-    fontSize: 13,               // 终端字体大小
+    fontSize: 14,               // 终端字体大小(cube-shell 默认 14)
     uiFontSize: 13,             // 界面字体大小(工具栏/会话列表等,与终端字号独立)
     uiFontFamily: '',           // 界面字体(''=自动栈:苹果 SF Pro/苹方 → Windows 雅黑 → Linux Noto)
-    fontFamily: '"SF Mono", Menlo, Consolas, "Courier New", monospace', // 终端字体
+    fontFamily: DEFAULT_FONT_FAMILY, // 终端字体(按平台:Windows=Consolas / macOS=Monaco / Linux=DejaVu Sans Mono 起头的候选链)
     autoReconnect: true,        // 断线自动重连开关
     verifyHostKey: true,        // 服务器指纹校验(known_hosts)
     sessionLog: true,           // 会话日志落盘开关(默认开)
-    settingsVersion: 3,         // 设置结构版本(用于一次性的默认值迁移)
+    settingsVersion: 4,         // 设置结构版本(用于一次性的默认值迁移)
     cmdRecord: true,            // 命令记录开关(默认开)
     autoFillPassword: true,     // 自动填充密码:终端出现 Password: 提示时自动发会话保存的密码(默认开)
     // SFTP = 交给本机 WinSCP(v1.0.25 起无内置面板);winscpProtocol 决定 WinSCP 走 sftp 还是 scp
@@ -719,6 +804,20 @@ function loadSettings() {
     state.settings.settingsVersion = 3;
     saveSettings();
   }
+  // v4 迁移:默认主题/终端字体对上 cube-shell(Tango + Monaco 14)
+  if (!state.settings.settingsVersion || state.settings.settingsVersion < 4) {
+    migrateCubeShellDefaults();
+    state.settings.settingsVersion = 4;
+    saveSettings();
+  }
+}
+
+// v4:只把"还停在老默认值"的设置换成新默认,自己选过主题/字体/字号的用户一概不动
+// (主题:老默认 tokyonight;字体:v3 的 SF Mono 链;字号:13)
+function migrateCubeShellDefaults() {
+  if (state.settings.theme === 'tokyonight') state.settings.theme = DEFAULT_THEME;
+  if (LEGACY_DEFAULT_FONT_FAMILIES.has(state.settings.fontFamily)) state.settings.fontFamily = DEFAULT_FONT_FAMILY;
+  if (Number(state.settings.fontSize) === 13) state.settings.fontSize = DEFAULT_FONT_SIZE;
 }
 function saveSettings() {
   try { localStorage.setItem('jms-settings', JSON.stringify(state.settings)); } catch { /* ignore */ }
@@ -728,8 +827,8 @@ function saveSettings() {
 function resolveEffectiveThemeId() {
   const t = state.settings.theme;
   if (t !== 'auto') return normalizeThemeId(t);
-  // 跟随系统:深色走默认深色主题,浅色走 GitHub 浅(键 = 主题表里的真实键,不经别名)
-  return matchMedia('(prefers-color-scheme: dark)').matches ? 'tokyonight' : 'github';
+  // 跟随系统:深色走默认深色主题(Tango),浅色走 GitHub 浅(键 = 主题表里的真实键,不经别名)
+  return matchMedia('(prefers-color-scheme: dark)').matches ? DEFAULT_THEME : 'github';
 }
 
 // 应用主题:改终端配色 + 应用外壳的 CSS 变量(派生 + 预设 css 覆盖)
@@ -778,9 +877,11 @@ function openSettingsModal() {
   els.setTheme.value = cur === 'auto' ? 'auto' : normalizeThemeId(cur);
   els.setBootIntro.value = ['full', 'short', 'skip'].includes(state.settings.bootIntro) ? state.settings.bootIntro : 'short';
   els.setHighlight.checked = !!state.settings.highlight;
-  els.setFontSize.value = state.settings.fontSize || 13;
+  els.setFontSize.value = state.settings.fontSize || DEFAULT_FONT_SIZE;
   els.setUiFontSize.value = state.settings.uiFontSize || 13;
-  syncUiFontFamilyControls(); // 界面字体下拉(苹果 SF/苹方/雅黑/Noto/自定义)
+  applyUiFontPresets(); // 界面字体下拉(按平台填充,幂等)
+  syncUiFontFamilyControls();
+  applyFontPresets(); // 终端字体下拉(按平台填充,幂等)
   syncFontFamilyControls();
   els.setAutoReconnect.checked = state.settings.autoReconnect !== false;
   els.setVerify.checked = state.settings.verifyHostKey !== false;
@@ -991,11 +1092,49 @@ async function importBackupSelected() {
 }
 
 // 把字体大小/字体应用到所有已打开的终端
+// 终端字体下拉按平台填充:只列本平台自带的等宽字体,避免下拉里出现「本机根本没有」的字体名
+// (Windows 上还看见 Monaco / SF Mono 这种,选择后实际落不到该字体,只会让人误解)。幂等:同一平台只建一次。
+function applyFontPresets() {
+  const sel = els.setFontFamily;
+  if (!sel || sel.dataset.platformKey === APP_PLATFORM) return;
+  const { options } = fontPresetsFor(APP_PLATFORM);
+  sel.innerHTML = '';
+  for (const [label, value] of options) {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    sel.appendChild(opt);
+  }
+  const cust = document.createElement('option');
+  cust.value = '__custom__';
+  cust.textContent = '自定义…';
+  sel.appendChild(cust);
+  sel.dataset.platformKey = APP_PLATFORM;
+}
+
+// 界面字体下拉按平台填充(同 applyFontPresets:只列本平台自带的字体族)。幂等。
+function applyUiFontPresets() {
+  const sel = els.setUiFontFamily;
+  if (!sel || sel.dataset.platformKey === APP_PLATFORM) return;
+  sel.innerHTML = '';
+  for (const [label, value] of uiFontPresetsFor(APP_PLATFORM)) {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    sel.appendChild(opt);
+  }
+  const cust = document.createElement('option');
+  cust.value = '__custom__';
+  cust.textContent = '自定义…(直接输入 font-family)';
+  sel.appendChild(cust);
+  sel.dataset.platformKey = APP_PLATFORM;
+}
+
 function applyFontSettings() {
   for (const t of state.tabs.values()) {
     try {
-      t.term.options.fontSize = state.settings.fontSize || 13;
-      t.term.options.fontFamily = state.settings.fontFamily || '"SF Mono", Menlo, Consolas, "Courier New", monospace';
+      t.term.options.fontSize = state.settings.fontSize || DEFAULT_FONT_SIZE;
+      t.term.options.fontFamily = state.settings.fontFamily || DEFAULT_FONT_FAMILY;
       t.term.refresh(0, t.term.rows - 1);
     } catch { /* ignore */ }
   }
@@ -8822,8 +8961,8 @@ async function openReplay(recordId) {
   termEl.innerHTML = ''; // 清掉上一次回放留下的终端
   const curTheme = currentTheme();
   const term = new XTermClass({
-    fontFamily: state.settings.fontFamily,
-    fontSize: state.settings.fontSize,
+    fontFamily: state.settings.fontFamily || DEFAULT_FONT_FAMILY,
+    fontSize: state.settings.fontSize || DEFAULT_FONT_SIZE,
     cursorBlink: false,
     scrollback: 5000,
     cols: meta.cols || 120,
@@ -9040,8 +9179,8 @@ async function connectToServer(session, opts) {
   // 直接用当前主题配色创建(否则新终端永远用写死的深色)
   const curTheme = currentTheme();
   const term = new XTermClass({
-    fontFamily: state.settings.fontFamily || '"SF Mono", Menlo, Consolas, "Courier New", monospace',
-    fontSize: state.settings.fontSize || 13,
+    fontFamily: state.settings.fontFamily || DEFAULT_FONT_FAMILY,
+    fontSize: state.settings.fontSize || DEFAULT_FONT_SIZE,
     cursorBlink: true,
     cursorStyle: 'block',
     scrollback: 3000,
@@ -11314,7 +11453,7 @@ els.setHighlight.addEventListener('change', () => {
 // 设置弹窗右上角 ✕ 关闭
 els.setCloseX.addEventListener('click', closeSettingsModal);
 els.setFontSize.addEventListener('change', () => {
-  state.settings.fontSize = parseInt(els.setFontSize.value, 10) || 13;
+  state.settings.fontSize = parseInt(els.setFontSize.value, 10) || DEFAULT_FONT_SIZE;
   saveSettings();
   applyFontSettings();
 });
@@ -11356,7 +11495,7 @@ els.setFontFamily.addEventListener('change', () => {
 });
 els.setFontFamilyCustom.addEventListener('change', () => {
   const v = els.setFontFamilyCustom.value.trim();
-  state.settings.fontFamily = v || '"SF Mono", Menlo, Consolas, "Courier New", monospace';
+  state.settings.fontFamily = v || DEFAULT_FONT_FAMILY;
   saveSettings();
   applyFontSettings();
 });
@@ -12537,6 +12676,8 @@ els.aboutModal.addEventListener('keydown', (e) => { if (e.key === 'Escape') clos
 window.addEventListener('error', (e) => console.warn('[渲染层]', e.message));
 
 loadSettings();
+applyFontPresets(); // 字体下拉按当前平台填充(Windows 只留 Windows 自带字体,不摆 mac 字体)
+applyUiFontPresets();
 computeOutputFilter(); // 启动时按持久化的过滤条件恢复生效关键词
 resetIdleLock(); // 启动即开始闲置自动锁定计时
 jmsRestore(); // 启动恢复 JumpServer 登录(静默重登已登录过的服务器;localStorage 丢失时回退 jms-servers.json 文件备份)

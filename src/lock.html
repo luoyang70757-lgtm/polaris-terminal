@@ -8,8 +8,8 @@
   <style>
     body { margin: 0; min-height: 100vh; display: flex; align-items: safe center; justify-content: safe center;
       overflow-y: auto; /* 内容超高可滚动;safe center 保证超高时从顶部开始,不裁 logo */
-      background: radial-gradient(ellipse at 50% 32%, #2a2f4a 0%, #1a1b26 72%); }
-    /* 夜色玻璃卡片:与 App 默认主题(Tokyo Night)一致,整窗居中,视觉协调 */
+      background: radial-gradient(ellipse at 50% 32%, #2a2b2f 0%, #202124 72%); }
+    /* 玻璃卡片:与 App 默认主题(Tango / cube-shell 同款 #202124 外壳 + #00A1FF 强调色)一致,整窗居中,视觉协调 */
     .lock-box {
       width: 364px;
       background: var(--bg-panel);
@@ -21,7 +21,7 @@
     }
     .lock-logo {
       font-size: 28px; font-weight: 800; color: var(--accent); text-align: center;
-      letter-spacing: 2px; text-shadow: 0 0 20px rgba(45, 212, 254, 0.35);
+      letter-spacing: 2px; text-shadow: 0 0 20px rgba(var(--accent-rgb), 0.35);
       padding-bottom: 8px;
     }
     .lock-box input {
@@ -29,7 +29,7 @@
       border: 1px solid var(--border); border-radius: 7px; color: var(--text); outline: none;
       transition: border-color .15s, box-shadow .15s;
     }
-    .lock-box input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(45, 212, 254, 0.15); }
+    .lock-box input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.15); }
     .lock-box .btn-primary { padding: 13px; font-size: 15px; border-radius: 7px; }
     .lock-msg { color: var(--orange); font-size: 12px; text-align: center; min-height: 16px; }
     .lock-note { color: var(--text-dim); font-size: 11px; text-align: center; line-height: 1.6; }

@@ -3,7 +3,7 @@
  * verify-ui-font.js — 界面/终端字体(含苹果 SF Pro / 苹方支持)
  *
  * 断言:
- *   ① 界面上有「界面字体」下拉:自动 / 苹果系统字体(SF Pro)/ 苹方 / 微软雅黑 / Noto / 自定义
+ *   ① 界面上有「界面字体」下拉(按平台裁剪):macOS 自动 / SF Pro / 苹方 / 自定义;Windows 自动 / 雅黑 / Noto / 自定义
  *   ② 默认「自动」:body 的 font-family 栈里同时有 -apple-system(苹果 SF)与 PingFang SC(苹方),
  *      且苹果系排在 Windows/Linux 字体之前(苹果设备上优先命中 SF/苹方)
  *   ③ 选「苹方」→ --ui-font-family 注入,body 实际 font-family 以 PingFang SC 开头
@@ -80,11 +80,20 @@ const head = (t) => console.log(`\n— ${t} —`);
       if (!sel) return null;
       return [].map.call(sel.options, function (o) { return { v: o.value, t: o.textContent.trim() }; });
     })()`);
-    if (opts && opts.length >= 6) ok(`界面字体下拉 ${opts.length} 项:${opts.map((o) => o.t).join(' / ')}`);
+    if (opts && opts.length >= 4) ok(`界面字体下拉 ${opts.length} 项:${opts.map((o) => o.t).join(' / ')}`);
     else bad('没有界面字体下拉', JSON.stringify(opts));
     const texts = (opts || []).map((o) => o.t).join('|');
     if (/苹果|SF Pro/.test(texts) && /苹方/.test(texts) && /自定义/.test(texts)) ok('含「苹果系统字体(SF Pro)」「苹方」「自定义」等苹果相关选项');
     else bad('缺少苹果字体选项', texts);
+    const tables = await ev(c, `(function () {
+      var win = uiFontPresetsFor('win32').map(function (o) { return o[1]; }).join('|');
+      var mac = uiFontPresetsFor('darwin').map(function (o) { return o[1]; }).join('|');
+      return { win: win, mac: mac, platform: APP_PLATFORM };
+    })()`);
+    if (tables.win.includes('Microsoft YaHei') && tables.win.includes('Noto Sans CJK SC') && !/SF Pro|PingFang/.test(tables.win)) ok('界面字体预设:Windows 只留雅黑/思源黑体(不再摆 SF Pro/苹方)');
+    else bad('Windows 界面字体预设不对', tables.win);
+    if (/PingFang/.test(tables.mac) && /SF Pro/.test(tables.mac) && !/Microsoft YaHei/.test(tables.mac)) ok('界面字体预设:macOS 只留 SF Pro/苹方');
+    else bad('macOS 界面字体预设不对', tables.mac);
 
     head('② 自动栈(苹果优先)');
     const autoStack = await ev(c, `(function () {

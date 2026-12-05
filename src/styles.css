@@ -1,16 +1,18 @@
 /* styles.css — Xshell 风格深色主题 */
 :root {
-  /* 默认主题 = Tokyo Night(与 THEMES.tokyonight 的 deriveUiTokens 结果一致):
+  /* 默认主题 = Tango / cube-shell(外壳值取自 PyQtDarkTheme dark + cube-shell 的 primary #00A1FF,与 THEMES.tango.css 一致):
      设成同一套值,applyTheme 之前/失败时不会先闪一下别的配色 */
-  --bg: #1a1b26;
-  --bg-panel: #252631;
-  --bg-panel-2: #2f303a;
-  --bg-hover: #353640;
-  --border: #3f3f49;
-  --text: #c0caf5;
-  --text-dim: #656a83;
-  --accent: #2dd4fe;
-  --accent-hover: #6ee3ff;
+  --bg: #202124;
+  --bg-panel: #202124;
+  --bg-panel-2: #1f2023;
+  --bg-hover: #2a2b2f;
+  --border: #3f4042;
+  --input-bg: #3f4042;
+  --text: #e4e7eb;
+  --text-dim: #9aa0a6;
+  --accent: #00a1ff;
+  --accent-rgb: 0, 161, 255;
+  --accent-hover: #66b5ff;
   --green: #2dd4a0;
   --red: #ff4d6d;
   --orange: #ffb020;
@@ -374,7 +376,7 @@ select.select:focus { border-color: var(--accent); }
 /* 分组拖拽提示:上/下边缘 = 插到同级的它前/后(横线),中间 = 变成它的子分组(虚线框) */
 .asset-group-head.drop-before { box-shadow: inset 0 2px 0 0 var(--accent); }
 .asset-group-head.drop-after { box-shadow: inset 0 -2px 0 0 var(--accent); }
-.asset-group-head.drop-inside { background: rgba(45, 212, 254, 0.16); outline: 1px dashed var(--accent); outline-offset: -1px; }
+.asset-group-head.drop-inside { background: rgba(var(--accent-rgb), 0.16); outline: 1px dashed var(--accent); outline-offset: -1px; }
 .asset-group-head.dragging { opacity: 0.45; }
 /* 键盘导航聚焦环:→↑↓← 在会话列表里移动时的可见焦点(只用 :focus-visible,鼠标点击不出环) */
 .asset-group-head:focus-visible,
@@ -387,7 +389,7 @@ select.select:focus { border-color: var(--accent); }
 .asset-group-head.drag-over { background: var(--accent); color: #fff; } /* 拖拽悬停高亮 */
 .asset-item.dragging { opacity: 0.4; }
 /* 当前选中的分组:提示"全选"会针对这一组 */
-.asset-group-head.active-group { background: rgba(45, 212, 254, 0.12); color: var(--accent); border-radius: 4px; }
+.asset-group-head.active-group { background: rgba(var(--accent-rgb), 0.12); color: var(--accent); border-radius: 4px; }
 /* 生产环境分组:红色警示,一眼分清别误操作(红标同样在右侧,与分割线一致) */
 .asset-group-head.prod { color: var(--red); font-weight: 700; background: rgba(255, 60, 60, 0.06); }
 .asset-item.prod { border-right: 3px solid var(--red); background: rgba(255, 60, 60, 0.05); }
@@ -968,7 +970,7 @@ input[type="checkbox"] {
 /* 有活动连接的堡垒机连接:徽标高亮(提示可右键断开) */
 .bastion-saved-badge.has-live {
   color: var(--accent);
-  background: rgba(45, 212, 254, 0.12);
+  background: rgba(var(--accent-rgb), 0.12);
 }
 .bastion-saved-assets {
   margin-left: 22px;
@@ -1159,8 +1161,8 @@ input[type="checkbox"] {
 }
 @keyframes asset-flash {
   0%, 100% { background: transparent; }
-  25% { background: rgba(45, 212, 254, 0.22); }
-  60% { background: rgba(45, 212, 254, 0.1); }
+  25% { background: rgba(var(--accent-rgb), 0.22); }
+  60% { background: rgba(var(--accent-rgb), 0.1); }
 }
 
 /* 工具栏按钮的"开启"态(广播模式高亮) */
@@ -1462,18 +1464,18 @@ input[type="checkbox"] {
 .ai-stop-btn:hover { background: var(--orange); color: #04222b; }
 
 /* ---------- 科幻霓虹细节 ---------- */
-.toolbar { box-shadow: 0 1px 0 rgba(45, 212, 254, 0.18); }
-.tab.active { box-shadow: 0 0 14px rgba(45, 212, 254, 0.22); }
-.btn-mini:hover { box-shadow: 0 0 8px rgba(45, 212, 254, 0.3); }
-.btn-mini.active { box-shadow: 0 0 12px rgba(45, 212, 254, 0.45); }
+.toolbar { box-shadow: 0 1px 0 rgba(var(--accent-rgb), 0.18); }
+.tab.active { box-shadow: 0 0 14px rgba(var(--accent-rgb), 0.22); }
+.btn-mini:hover { box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.3); }
+.btn-mini.active { box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.45); }
 .pane-slot.active {
-  box-shadow: inset 0 0 16px rgba(45, 212, 254, 0.14), 0 0 0 1px var(--accent);
+  box-shadow: inset 0 0 16px rgba(var(--accent-rgb), 0.14), 0 0 0 1px var(--accent);
 }
-.asset-item:hover { box-shadow: 0 0 8px rgba(45, 212, 254, 0.12); }
-.asset-group-head:hover { box-shadow: 0 0 8px rgba(45, 212, 254, 0.12); }
-.vs-btn.active { box-shadow: 0 0 10px rgba(45, 212, 254, 0.4); }
-.session-card:hover { box-shadow: 0 0 12px rgba(45, 212, 254, 0.25); }
-.term-search { box-shadow: 0 0 16px rgba(45, 212, 254, 0.25), 0 4px 16px rgba(0, 0, 0, 0.4); }
+.asset-item:hover { box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.12); }
+.asset-group-head:hover { box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.12); }
+.vs-btn.active { box-shadow: 0 0 10px rgba(var(--accent-rgb), 0.4); }
+.session-card:hover { box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.25); }
+.term-search { box-shadow: 0 0 16px rgba(var(--accent-rgb), 0.25), 0 4px 16px rgba(0, 0, 0, 0.4); }
 
 .modal-accounts { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
 
@@ -1725,14 +1727,14 @@ input[type="checkbox"] {
     box-shadow:
       inset 0 1px 2px rgba(255, 255, 255, 0.85),
       inset 0 -2px 3px rgba(0, 0, 0, 0.22),
-      0 0 3px rgba(45, 212, 254, 0.15);          /* 微弱蓝光 */
+      0 0 3px rgba(var(--accent-rgb), 0.15);          /* 微弱蓝光 */
     filter: brightness(1);
   }
   50% {
     box-shadow:
       inset 0 1px 2px rgba(255, 255, 255, 0.95),
       inset 0 -2px 3px rgba(0, 0, 0, 0.18),
-      0 0 12px rgba(45, 212, 254, 0.55);         /* 蓝光变亮 = 呼吸 */
+      0 0 12px rgba(var(--accent-rgb), 0.55);         /* 蓝光变亮 = 呼吸 */
     filter: brightness(1.15);
   }
 }
