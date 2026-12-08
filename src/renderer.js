@@ -308,6 +308,15 @@ const els = {
   fPassphraseToggle: $('f-passphrase-toggle'),
   fSuPassword: $('f-su-password'),
   fSuPasswordToggle: $('f-su-password-toggle'),
+  fAccountAdd: $('f-account-add'),
+  fAccountsList: $('f-accounts-list'),
+  fAccountsEmpty: $('f-accounts-empty'),
+  acctPickModal: $('account-picker-modal'),
+  acctPickTarget: $('acct-pick-target'),
+  acctPickList: $('acct-pick-list'),
+  acctPickRemember: $('acct-pick-remember'),
+  acctPickCancel: $('acct-pick-cancel'),
+  acctPickOk: $('acct-pick-ok'),
   fJumpHost: $('f-jump-host'),
   fJumpPort: $('f-jump-port'),
   fJumpUsername: $('f-jump-username'),
@@ -1433,6 +1442,8 @@ async function aiSend() {
     host: t.session.host, port: t.session.port, username: t.session.username, password: t.session.password,
     privateKey: t.session.private_key || '', passphrase: t.session.passphrase || '',
     jump: t.session.jump && t.session.jump.host ? t.session.jump : null, // 内网主机:经跳板执行
+    verifyHostKey: state.settings.verifyHostKey !== false, // 与主连接同口径:关了就不要再弹指纹框
+    autoTrustHostKey: state.settings.autoTrustHostKey === true,
     sessionId: t.sessionId,
   }));
   pushAiHistory({ role: 'user', content: `${ctx}\n${text}` });
@@ -2245,7 +2256,8 @@ function makeSessionRow(s) {
   const prod = isSessionProd(s); // 生产分组会话:红色警示
   const isTelnet = (s.protocol || 'ssh') === 'telnet';
   item.className = 'asset-item' + (prod ? ' prod' : '');
-  item.title = `${s.name}\n${s.username}@${s.host}:${s.port}${prod ? '\n🔴 生产环境!' : ''}`;
+  const extraAccts = normalizeAccounts(s.accounts).length;
+  item.title = `${s.name}\n${s.username}@${s.host}:${s.port}${extraAccts ? `\n另有 ${extraAccts} 个账号(连接时可选择)` : ''}${prod ? '\n🔴 生产环境!' : ''}`;
   const check = document.createElement('input');
   check.type = 'checkbox';
   check.className = 'asset-check';
@@ -3430,6 +3442,10 @@ function showTabMenu(e, sessionId) {
   if (t.status !== 'connected' && t.status !== 'connecting') {
     items.push({ label: '🔃 重新连接', action: () => reconnectTab(sessionId) });
   }
+  // 多账号主机:当前标签用的不是默认账号时,随时能换一个账号重连
+  if (t.session && normalizeAccounts(t.session.accounts).length) {
+    items.push({ label: '👤 以其他账号重连…', action: () => switchAccountReconnect(sessionId) });
+  }
   // 用本机 WinSCP 打开这个会话的 SFTP(没装 WinSCP / telnet 时点了给提示)
   if (state.winScp.installed && t.session && (t.session.protocol || 'ssh') !== 'telnet') {
     items.push({ label: '🪟 用 WinSCP 打开 SFTP', action: () => openSftpEntry(sessionId) });
@@ -3468,8 +3484,17 @@ function closeAllTabs() {
 function duplicateTab(sessionId) {
   const t = state.tabs.get(sessionId);
   if (!t || !t.session) return;
-  connectToServer(t.session);
+  connectToServer(t.session, { accountId: t.activeAccountId, defaultCreds: t.defaultCreds, skipAccountPicker: true });
   setStatus(`已复制会话: ${t.session.name}`, 'var(--green)');
+}
+
+// 关掉当前标签并按"其他账号"重新连接(选择框里默认预选上次用的账号)
+function switchAccountReconnect(sessionId) {
+  const t = state.tabs.get(sessionId);
+  if (!t || !t.session) return;
+  const s = { ...t.session };
+  closeTab(sessionId);
+  connectToServer(s, { forcePicker: true, defaultCreds: t.defaultCreds });
 }
 
 // 重命名标签:只改当前标签的显示名(不改会话配置)
@@ -3493,11 +3518,8 @@ async function setTabColor(sessionId, color) {
   const t = state.tabs.get(sessionId);
   if (!t || !t.session) return;
   const s = t.session;
-  const res = await window.api.updateSession(s.id, {
-    name: s.name, host: s.host, port: s.port, username: s.username, password: s.password,
-    privateKey: s.private_key || '', passphrase: s.passphrase || '',
-    encoding: s.encoding || 'utf8', groupId: s.group_id, tagColor: color,
-  });
+  // 只改颜色:数据层保留其余字段(包括默认账号凭据与其他账号,别拿当前账号覆盖默认账号)
+  const res = await window.api.updateSession(s.id, { tagColor: color });
   if (res && res.ok) {
     s.tag_color = color; // 本地记住,重连后标签还有颜色
     for (const c of ['red', 'green', 'yellow', 'blue']) t.el.classList.remove(`tab-color-${c}`);
@@ -3652,23 +3674,8 @@ async function moveSessionToGroup(sessionId, groupId) {
   const gid = Number(groupId);
   if (!s || !gid) return;
   if (Number(s.group_id) === gid) return; // 已在同组
-  // 注意:updateSession 是整行覆盖(缺字段会被写成默认值),必须把连接配置完整带上,
-  // 否则拖一次分组就会丢掉私钥/口令/编码/协议/登录宏/跳板机/标签颜色。
-  const res = await window.api.updateSession(s.id, {
-    name: s.name,
-    host: s.host,
-    port: s.port || 22,
-    username: s.username,
-    password: s.password || '',
-    privateKey: s.private_key || '',
-    passphrase: s.passphrase || '',
-    encoding: s.encoding || 'utf8',
-    protocol: s.protocol || 'ssh',
-    tagColor: s.tag_color || '',
-    onConnect: s.on_connect || '',
-    jump: s.jump || null,
-    groupId: gid,
-  });
+  // 数据层 2026-12 起是「给了才改」:只传 groupId,私钥/口令/其他账号/root 密码原样保留
+  const res = await window.api.updateSession(s.id, { groupId: gid });
   if (!res.ok) { alert(`移动失败: ${res.error}`); return; }
   setStatus(`已将「${s.name}」移动到分组`, 'var(--green)');
   loadSessions();
@@ -3761,6 +3768,227 @@ function fillGroupSelect() {
 }
 
 // =====================================================================
+// 一个连接多套登录账号(SESSION-ACCOUNTS)
+// =====================================================================
+// 默认账号 = 会话表里的 username/password(老会话天然就是单账号);
+// 其他账号 = sessions.accounts 里的 JSON 数组 [{id,label,username,password}]。
+// 下面几个是纯逻辑:verify-session-accounts.js 直接切这段 eval —— 改逻辑必须保留 marker 与函数签名。
+// ===== SESSION-ACCOUNTS:BEGIN =====
+function normalizeAccounts(list) {
+  const out = [];
+  const seen = new Set();
+  for (const [i, a] of (Array.isArray(list) ? list : []).entries()) {
+    if (!a || typeof a !== 'object') continue;
+    const username = String(a.username == null ? '' : a.username).trim();
+    if (!username) continue; // 账号必须有用户名(密码可以留空=密钥认证)
+    const id = String(a.id == null ? '' : a.id).trim() || `acc${i + 1}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      label: String(a.label == null ? '' : a.label).trim(),
+      username,
+      password: String(a.password == null ? '' : a.password),
+      privateKey: String(a.privateKey || a.private_key || '').trim(),
+      passphrase: String(a.passphrase == null ? '' : a.passphrase),
+    });
+    if (out.length >= 20) break; // 上限防弹窗被刷爆
+  }
+  return out;
+}
+// 连接用的账号清单:第一条永远是默认账号(不在 accounts 数组里)
+function accountOptionsFor(session, defaultCreds) {
+  const s = session || {};
+  const d = defaultCreds || {};
+  const def = {
+    id: '__default__',
+    label: '默认账号',
+    username: d.username != null ? String(d.username) : String(s.username || ''),
+    password: d.password != null ? String(d.password) : String(s.password || ''),
+    isDefault: true,
+  };
+  return [def, ...normalizeAccounts(s.accounts).map((a) => ({ ...a, isDefault: false }))];
+}
+// 选账号:显式指定 > 上次记住 > 默认账号
+function pickAccountOption(options, wantedId, rememberedId) {
+  const list = Array.isArray(options) ? options : [];
+  for (const id of [wantedId, rememberedId]) {
+    if (!id) continue;
+    const hit = list.find((a) => a.id === id);
+    if (hit) return hit;
+  }
+  return list[0] || null;
+}
+// 把选中的账号合并进连接配置(不改 session 本身;账号私钥/口令可选,没配就沿用连接的)
+function applyAccountToSession(session, account) {
+  const s = { ...(session || {}) };
+  if (!account) return s;
+  s.username = String(account.username || '');
+  s.password = String(account.password == null ? '' : account.password);
+  if (account.privateKey) s.private_key = account.privateKey;
+  if (account.passphrase != null && account.passphrase !== '') s.passphrase = account.passphrase;
+  return s;
+}
+// ===== SESSION-ACCOUNTS:END =====
+
+const LAST_ACCOUNT_PREFIX = 'polaris.lastAccount.';
+function rememberedAccountId(sessionId) {
+  try { return localStorage.getItem(LAST_ACCOUNT_PREFIX + sessionId) || ''; } catch { return ''; }
+}
+function rememberAccountId(sessionId, accountId, remember) {
+  try {
+    if (remember && accountId && accountId !== '__default__') localStorage.setItem(LAST_ACCOUNT_PREFIX + sessionId, accountId);
+    else localStorage.removeItem(LAST_ACCOUNT_PREFIX + sessionId);
+  } catch { /* ignore */ }
+}
+
+let acctRowSeq = 0;
+function makeAccountRow(acc) {
+  const a = acc || {};
+  const row = document.createElement('div');
+  row.className = 'acct-row';
+  row.dataset.id = String(a.id || `acc_${Date.now()}_${++acctRowSeq}`);
+  const label = document.createElement('input');
+  label.type = 'text';
+  label.className = 'acct-label';
+  label.placeholder = '备注(如 运维账号,可留空)';
+  label.value = a.label || '';
+  const user = document.createElement('input');
+  user.type = 'text';
+  user.className = 'acct-username';
+  user.placeholder = '用户名';
+  user.value = a.username || '';
+  const pwdWrap = document.createElement('div');
+  pwdWrap.className = 'pwd-row';
+  const pw = document.createElement('input');
+  pw.type = 'password';
+  pw.className = 'acct-password';
+  pw.placeholder = '密码(留空=私钥认证)';
+  pw.value = a.password || '';
+  pw.id = `acct-pw-${++acctRowSeq}`;
+  const eye = document.createElement('button');
+  eye.type = 'button';
+  eye.className = 'btn-mini pwd-eye';
+  eye.textContent = '👁';
+  eye.title = '显示/隐藏密码';
+  eye.id = `acct-pw-eye-${acctRowSeq}`;
+  eye.addEventListener('click', () => togglePwdEye(pw.id, eye.id));
+  pwdWrap.appendChild(pw);
+  pwdWrap.appendChild(eye);
+  const rm = document.createElement('button');
+  rm.type = 'button';
+  rm.className = 'acct-remove';
+  rm.title = '删除这个账号';
+  rm.textContent = '✕';
+  rm.addEventListener('click', () => { row.remove(); syncAccountsEmpty(); });
+  row.appendChild(label);
+  row.appendChild(rm);
+  row.appendChild(user);
+  row.appendChild(pwdWrap);
+  return row;
+}
+function syncAccountsEmpty() {
+  const n = els.fAccountsList.querySelectorAll('.acct-row').length;
+  els.fAccountsEmpty.classList.toggle('hidden', n > 0);
+}
+function renderAccountRows(list) {
+  els.fAccountsList.innerHTML = '';
+  for (const a of normalizeAccounts(list)) els.fAccountsList.appendChild(makeAccountRow(a));
+  syncAccountsEmpty();
+}
+function addAccountRow(focus) {
+  if (els.fAccountsList.querySelectorAll('.acct-row').length >= 20) return;
+  const row = makeAccountRow({});
+  els.fAccountsList.appendChild(row);
+  syncAccountsEmpty();
+  if (focus !== false) { const u = row.querySelector('.acct-username'); if (u) u.focus(); }
+}
+function collectAccountRows() {
+  const rows = [...els.fAccountsList.querySelectorAll('.acct-row')];
+  return normalizeAccounts(rows.map((row) => ({
+    id: row.dataset.id,
+    label: (row.querySelector('.acct-label') || {}).value || '',
+    username: (row.querySelector('.acct-username') || {}).value || '',
+    password: (row.querySelector('.acct-pw input.acct-password') || row.querySelector('.acct-password') || {}).value || '',
+  })));
+}
+
+// 选择登录账号(一个连接有多个账号时,连接前弹这个;返回 null=用户取消)
+let accountPickCancel = null;
+function pickLoginAccount(session, options, rememberedId) {
+  return new Promise((resolve) => {
+    if (accountPickCancel) { const prev = accountPickCancel; accountPickCancel = null; prev(null); }
+    const done = (val) => {
+      accountPickCancel = null;
+      els.acctPickModal.classList.add('hidden');
+      resolve(val);
+    };
+    accountPickCancel = done;
+    els.acctPickTarget.textContent = `${session.name} · ${session.host}:${session.port || 22}`;
+    els.acctPickList.innerHTML = '';
+    const selected = pickAccountOption(options, '', rememberedId);
+    for (const a of options) {
+      const item = document.createElement('label');
+      item.className = 'acct-pick-item' + (selected && a.id === selected.id ? ' selected' : '');
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = 'acct-pick';
+      radio.value = a.id;
+      radio.checked = !!(selected && a.id === selected.id);
+      const main = document.createElement('div');
+      main.className = 'acct-pick-main';
+      const u = document.createElement('div');
+      u.className = 'acct-pick-user';
+      u.textContent = `${a.username || '(免登录/telnet)'}${a.isDefault ? ' · 默认账号' : ''}`;
+      main.appendChild(u);
+      const hintText = [a.label, a.password ? '密码' : '无密码'].filter(Boolean).join(' · ');
+      if (hintText) {
+        const l = document.createElement('div');
+        l.className = 'acct-pick-label';
+        l.textContent = hintText;
+        main.appendChild(l);
+      }
+      item.appendChild(radio);
+      item.appendChild(main);
+      item.addEventListener('click', () => {
+        for (const x of els.acctPickList.querySelectorAll('.acct-pick-item')) x.classList.remove('selected');
+        item.classList.add('selected');
+      });
+      els.acctPickList.appendChild(item);
+    }
+    els.acctPickRemember.checked = true;
+    els.acctPickModal.classList.remove('hidden');
+    try {
+      const first = els.acctPickList.querySelector('input[type=radio]:checked') || els.acctPickList.querySelector('input[type=radio]');
+      if (first) first.focus();
+    } catch { /* ignore */ }
+    els.acctPickOk.onclick = () => {
+      const hit = els.acctPickList.querySelector('input[type=radio]:checked');
+      const chosen = options.find((a) => a.id === (hit && hit.value)) || options[0] || null;
+      if (chosen) rememberAccountId(session.id, chosen.id, els.acctPickRemember.checked);
+      done(chosen);
+    };
+    els.acctPickCancel.onclick = () => done(null);
+    els.acctPickModal.onkeydown = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(null); }
+      else if (e.key === 'Enter') { e.preventDefault(); els.acctPickOk.onclick(); }
+    };
+  });
+}
+
+// 连接前解析账号:多账号才需要选择;批量/重连/复制用记住的账号(不打断后台任务)
+async function resolveConnectAccount(session, opts, defaultCreds, background) {
+  const extras = normalizeAccounts(session.accounts);
+  if (!extras.length) return accountOptionsFor(session, defaultCreds)[0];
+  const options = accountOptionsFor(session, defaultCreds);
+  const o = opts || {};
+  if (o.accountId) return pickAccountOption(options, o.accountId, '');
+  const remembered = rememberedAccountId(session.id);
+  if (background || o.skipAccountPicker || o.background) return pickAccountOption(options, '', remembered);
+  return pickLoginAccount(session, options, remembered);
+}
+
+// =====================================================================
 // 新建 / 编辑会话弹窗
 // =====================================================================
 function openSessionModal(session, presetGroupId) {
@@ -3776,6 +4004,7 @@ function openSessionModal(session, presetGroupId) {
   els.fPrivateKey.value = session ? (session.private_key || '') : '';
   els.fPassphrase.value = session ? (session.passphrase || '') : '';
   els.fSuPassword.value = session ? (session.su_password || '') : '';
+  renderAccountRows(session ? session.accounts : []);
   const jump = session && session.jump ? session.jump : null;
   els.fJumpHost.value = jump ? (jump.host || '') : '';
   els.fJumpPort.value = jump ? (jump.port || 22) : 22;
@@ -3791,6 +4020,7 @@ function openSessionModal(session, presetGroupId) {
     || session.private_key
     || session.passphrase
     || session.su_password
+    || (Array.isArray(session.accounts) && session.accounts.length > 0)
     || (session.encoding && session.encoding !== 'utf8')
     || session.on_connect
     || (session.jump && session.jump.host)
@@ -3897,6 +4127,7 @@ async function doSaveSession(groupId) {
     privateKey: els.fPrivateKey.value.trim(),
     passphrase: els.fPassphrase.value,
     suPassword: els.fSuPassword.value,
+    accounts: collectAccountRows(),
     jump: els.fJumpHost.value.trim()
       ? {
           host: els.fJumpHost.value.trim(),
@@ -3982,6 +4213,7 @@ async function cloneSession(s) {
     privateKey: s.private_key || '',
     passphrase: s.passphrase || '',
     suPassword: s.su_password || '',  // 切换 root 密码(已解密明文,主进程再加密入库)
+    accounts: s.accounts || [],       // 其他登录账号(已解密,主进程整段加密入库)
     encoding: s.encoding || 'utf8',
     protocol: s.protocol || 'ssh',
     groupId: s.group_id != null ? s.group_id : undefined,
@@ -4063,9 +4295,9 @@ function buildImportList(sessions) {
         toUpdate.push({
           id: ex.id,
           data: {
+            // 只写导入表里有的列;私钥/口令/编码/其他账号/root 密码由数据层保留原值
             name: s.name, host: s.host, port: s.port, username: s.username, password: s.password,
-            privateKey: ex.private_key || '', passphrase: ex.passphrase || '',
-            encoding: ex.encoding || 'utf8', groupId: ex.group_id, // 保留原有分组/私钥设置
+            groupId: ex.group_id, // 保留原有分组
             jump: s.jump || ex.jump || null, // 导入行带跳板(ProxyJump)就用新的,否则保留原来的
           },
         });
@@ -4717,6 +4949,8 @@ async function runBatchExec() {
     username: t.session.username, password: t.session.password,
     privateKey: t.session.private_key || '', passphrase: t.session.passphrase || '',
     jump: t.session.jump && t.session.jump.host ? t.session.jump : null, // 内网主机:经跳板执行
+    verifyHostKey: state.settings.verifyHostKey !== false, // 与主连接同口径:关了就不要再弹指纹框
+    autoTrustHostKey: state.settings.autoTrustHostKey === true,
   }));
   els.batchRun.disabled = true;
   els.batchRun.textContent = '⏳ 执行中…';
@@ -9014,6 +9248,14 @@ function closeReplaySide() { els.replayInputSide.classList.add('hidden'); }
 // (FOCUS 日志刷屏,见 docs/issues-2026-09-11.md 第 10 条)。
 async function connectToServer(session, opts) {
   const background = !!(opts && opts.background);
+  // 一个连接可能存了多套账号:连接前解析用哪套(多账号且非后台任务才弹选择框)。
+  // tab.session 是"合并了当前账号"的连接副本,tab.defaultCreds 始终是会话的默认账号,
+  // 这样保存 root 密码/改标签颜色时不会被当前账号覆盖默认账号。
+  const defaultCreds = (opts && opts.defaultCreds)
+    || { username: session.username || '', password: session.password || '' };
+  const account = await resolveConnectAccount(session, opts, defaultCreds, background);
+  if (!account) { setStatus('已取消连接', 'var(--text-dim)'); return; }
+  session = applyAccountToSession(session, account);
   const sessionId = `sess-${++sessionSeq}`;
   const title = session.name; // 标签只显示名称,去掉 username@host,更紧凑
 
@@ -9030,6 +9272,9 @@ async function connectToServer(session, opts) {
   closeBtn.textContent = '✕';
   tabEl.appendChild(titleSpan);
   tabEl.appendChild(closeBtn);
+  // 悬停看当前账号(多账号主机最容易搞混"这个标签是谁")
+  tabEl.title = `${session.username || '(免登录)'}@${session.host}:${session.port || 22}`
+    + (account.isDefault ? '' : ` · ${account.label || account.username}`);
   tabEl.addEventListener('click', (e) => {
     if (e.target !== closeBtn) activateTab(sessionId);
   });
@@ -9101,6 +9346,7 @@ async function connectToServer(session, opts) {
   }
   term.open(paneEl);
   fit.fit();
+
   // 终端里的 URL:Cmd/Ctrl+点击 → 系统浏览器。注意 `tab` 对象在本函数后面才创建(会踩 TDZ),
   // 所以这里先拿句柄,等 tab 建好再挂上去。
   let linkProvider = null;
@@ -9268,6 +9514,8 @@ async function connectToServer(session, opts) {
 
   const tab = {
     sessionId, session, title, el: tabEl, paneEl, term, fit,
+    defaultCreds,            // 会话默认账号(改标签颜色/存 root 密码时回写用,别用当前账号)
+    activeAccountId: account.id, // 当前连接用的账号(重连/复制沿用)
     titleSpan,               // 标签上的标题元素(重命名标签时改它)
     customTitle: null,       // 用户改的标签名(null=用会话名)
     status: 'connecting',
@@ -9533,7 +9781,8 @@ function reconnectTab(sessionId) {
   if (!t || !t.session) return;
   const s = t.session;
   closeTab(sessionId);
-  connectToServer(s);
+  // 沿用本标签当前的账号(不重新弹选择框;想换账号走「👤 以其他账号重连…」)
+  connectToServer(s, { accountId: t.activeAccountId, defaultCreds: t.defaultCreds, skipAccountPicker: true });
 }
 
 function closeTab(sessionId) {
@@ -10621,20 +10870,9 @@ function switchToRoot(sessionId) {
 // 把 root 密码保存到会话(勾选"记住"后调用):用会话现有配置构造完整 payload 走 updateSession,
 // 主进程会像登录密码一样加密(su_password)入库;成功后同步内存,之后 switchToRoot 直接走自动通道。
 async function saveSuPassword(session, pw, tab) {
-  const data = {
-    name: session.name, host: session.host,
-    port: session.port || 22, username: session.username,
-    password: session.password || '',
-    privateKey: session.private_key || '',
-    passphrase: session.passphrase || '',
-    jump: session.jump && session.jump.host ? session.jump : null,
-    encoding: session.encoding || 'utf8',
-    onConnect: session.on_connect || '',
-    protocol: session.protocol || 'ssh',
-    groupId: session.group_id != null ? session.group_id : null,
-    suPassword: pw,
-  };
-  const res = await window.api.updateSession(session.id, data);
+  // 只写 root 密码:session 可能带着"当前选中的账号"(tab.session 是连接用的副本),
+  // 整行回写会把默认账号的 username/password 覆盖成那个账号 → 数据层「给了才改」正好避免这个坑。
+  const res = await window.api.updateSession(session.id, { suPassword: pw });
   if (!res.ok) { alert(`保存 root 密码失败: ${res.error}`); return; }
   session.su_password = pw; // 同步内存,下次切换直接用
   if (tab) tab.session.su_password = pw;
@@ -11856,6 +12094,7 @@ function togglePwdEye(inputId, btnId) {
   if (inp.type === 'password') { inp.type = 'text'; btn.textContent = '🙈'; btn.title = '隐藏'; }
   else { inp.type = 'password'; btn.textContent = '👁'; btn.title = '显示'; }
 }
+els.fAccountAdd.addEventListener('click', () => addAccountRow(true));
 els.fPasswordToggle.addEventListener('click', () => togglePwdEye('f-password', 'f-password-toggle'));
 els.fPassphraseToggle.addEventListener('click', () => togglePwdEye('f-passphrase', 'f-passphrase-toggle'));
 els.fJumpPasswordToggle.addEventListener('click', () => togglePwdEye('f-jump-password', 'f-jump-password-toggle'));
@@ -11881,6 +12120,10 @@ async function detectOsForTab(t) {
     username: t.session.username,
     password: t.session.password,
     jump: t.session.jump && t.session.jump.host ? t.session.jump : null, // 经跳板才能连内网主机
+    // 一次性探测沿用主连接的指纹校验设置:主连接 verify=false 时这里不能再弹「首次连接」原生框
+    // (后台探测弹框会阻塞主进程,终端/心跳/DevTools 一起冻住,现场表现为"连接卡死")。
+    verifyHostKey: state.settings.verifyHostKey !== false,
+    autoTrustHostKey: state.settings.autoTrustHostKey === true,
   });
   if (!res || !res.ok) return;
   // 只把系统类型记在标签对象里(给 AI 助手用),不再往标签上画徽标

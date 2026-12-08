@@ -145,5 +145,34 @@ eq(ro.failCalls, 1, '#21 写盘失败触发 onPersistFail(渲染层可提示)');
 ok('#21a 报错信息带上文件路径: ' + ro.loc);
 void persistFailCalls; // 主进程侧写入均成功,不应触发
 
+// ⑧ 一次性连接必须沿用主连接的指纹口径(2026-12-08 事故回归)
+// 主连接 verifyHostKey=false 不会写 known_hosts,后台 OS 探测/批量/AI 若仍默认校验,
+// 就会在用户毫无预期时弹「首次连接」同步原生框 → 主进程被阻塞 → 终端/心跳/DevTools 全冻住。
+// 这类后台一次性连接必须把 verifyHostKey / autoTrustHostKey 一路传下去。
+const beforeWith = dialogs.length;
+const skipVerify = { host: 'skip-host', verifyHostKey: false, autoTrustHostKey: false };
+eq(connectOpts.withHostVerify(skipVerify), skipVerify, '#22 verifyHostKey=false 时一次性连接跳过指纹校验(不弹框)');
+eq(dialogs.length, beforeWith, '#23 跳过校验时没有新增弹窗');
+const rendererSrc = fs.readFileSync(path.join(__dirname, 'src/renderer.js'), 'utf8');
+const mainSrc = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+const fnBody = (src, name, endMarker) => {
+  const start = src.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, `找不到 ${name}`);
+  const end = src.indexOf(endMarker, start);
+  assert.ok(end > start, `${name} 区块不完整`);
+  return src.slice(start, end);
+};
+const detectOsBody = fnBody(rendererSrc, 'detectOsForTab', '\n}\n');
+ok('#24 detectOsForTab 一次性探测带 verifyHostKey: ' + /verifyHostKey:\s*state\.settings\.verifyHostKey !== false/.test(detectOsBody));
+ok('#25 detectOsForTab 一次性探测带 autoTrustHostKey: ' + /autoTrustHostKey:\s*state\.settings\.autoTrustHostKey === true/.test(detectOsBody));
+const batchBody = fnBody(rendererSrc, 'runBatchExec', '\n}\n');
+ok('#26 批量执行 hosts 带 verifyHostKey/autoTrustHostKey: ' + (/verifyHostKey:\s*state\.settings\.verifyHostKey !== false/.test(batchBody) && /autoTrustHostKey:\s*state\.settings\.autoTrustHostKey === true/.test(batchBody)));
+const aiBody = fnBody(rendererSrc, 'aiSend', '\n}\n');
+ok('#27 AI run_command hosts 带 verifyHostKey/autoTrustHostKey: ' + (/verifyHostKey:\s*state\.settings\.verifyHostKey !== false/.test(aiBody) && /autoTrustHostKey:\s*state\.settings\.autoTrustHostKey === true/.test(aiBody)));
+const batchMain = mainSrc.slice(mainSrc.indexOf("ipcMain.handle('batch:exec'"), mainSrc.indexOf("ipcMain.handle('ai:chat'"));
+ok('#28 主进程 batch:exec 透传 h.verifyHostKey/h.autoTrustHostKey: ' + (/verifyHostKey:\s*h\.verifyHostKey/.test(batchMain) && /autoTrustHostKey:\s*h\.autoTrustHostKey === true/.test(batchMain)));
+const aiMain = mainSrc.slice(mainSrc.indexOf("ipcMain.handle('ai:chat'"), mainSrc.indexOf('const MAX_ROUNDS'));
+ok('#29 主进程 AI hostList 透传 h.verifyHostKey/h.autoTrustHostKey: ' + (/verifyHostKey:\s*h\.verifyHostKey/.test(aiMain) && /autoTrustHostKey:\s*h\.autoTrustHostKey === true/.test(aiMain)));
+
 fs.rmSync(DIR, { recursive: true, force: true });
 console.log(`\nverify-host-trust 通过 ${pass} 项断言 ✅`);

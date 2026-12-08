@@ -1738,6 +1738,43 @@ input[type="checkbox"] {
 .pwd-row input { flex: 1; }
 .pwd-eye { flex-shrink: 0; font-size: var(--fs-lg); padding: 6px 8px; }
 
+/* ---------- 一个连接多套登录账号 ---------- */
+.accounts-field { margin-bottom: 12px; }
+.accounts-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: var(--fs-md); color: var(--text-dim); margin-bottom: 6px;
+}
+.accounts-list { display: flex; flex-direction: column; gap: 6px; }
+.accounts-empty { font-size: var(--fs-sm); line-height: 1.5; }
+.acct-row {
+  position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+  padding: 8px; border: 1px solid var(--border); border-radius: 6px;
+}
+.acct-row > input.acct-label { grid-column: 1 / span 2; padding-right: 28px; }
+.acct-row .pwd-row { gap: 4px; }
+.acct-row .pwd-eye { font-size: var(--fs-md); padding: 4px 6px; }
+.acct-row .acct-remove {
+  position: absolute; top: 6px; right: 6px;
+  background: none; border: none; color: var(--text-dim);
+  cursor: pointer; font-size: var(--fs-md); line-height: 1; padding: 4px;
+  border-radius: 4px;
+}
+.acct-row .acct-remove:hover { background: var(--bg-hover); color: var(--red); }
+.acct-pick-target { margin: -6px 0 10px; }
+.acct-pick-list { display: flex; flex-direction: column; gap: 6px; }
+.acct-pick-item {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 10px; border: 1px solid var(--border); border-radius: 6px;
+  cursor: pointer; font-size: var(--fs-base);
+}
+.acct-pick-item:hover { border-color: var(--accent); }
+.acct-pick-item.selected { border-color: var(--accent); background: var(--bg-hover); }
+.acct-pick-item input { flex-shrink: 0; }
+.acct-pick-item .acct-pick-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.acct-pick-item .acct-pick-user { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acct-pick-item .acct-pick-label { font-size: var(--fs-sm); color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acct-pick-remember { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: var(--fs-sm); color: var(--text-dim); }
+
 /* ---------- ANSI 16 色编辑器 ---------- */
 .ansi-editor { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 6px; }
 .ansi-row { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--text-dim); cursor: pointer; }

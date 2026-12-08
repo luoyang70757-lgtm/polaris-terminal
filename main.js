@@ -946,6 +946,9 @@ ipcMain.handle('batch:exec', async (_e, { hosts, command }) => {
           host: h.host, port: h.port || 22, username: h.username, password: h.password,
           privateKey: h.privateKey, passphrase: h.passphrase,
           jump: (h && h.jump) || null, // 目标只在内网可达时,这条一次性连接也要经跳板
+          // 一次性连接沿用主连接的指纹口径:主连接关了校验/开了自动信任,这里必须一致,
+          // 否则后台批量/探测会弹「首次连接」原生框把主进程冻住。
+          verifyHostKey: h.verifyHostKey, autoTrustHostKey: h.autoTrustHostKey === true,
         }));
         const res = await jumpHost.withJump(opts, (o) => sshClient.execCommand(o, cmd));
         const out = ((res.stdout || '') + (res.stderr ? `\n[stderr] ${res.stderr}` : '')).trim() || '(无输出)';
@@ -992,7 +995,7 @@ ipcMain.handle('ai:chat', async (_e, { apiKey, url, model, format, messages, hos
   // 多主机:每项含连接信息 + 对应终端的 sessionId(命令会同步到这些终端)
   const hostList = (Array.isArray(hosts) ? hosts : []).map((h) => ({
     hostOpts: h && h.host
-      ? connectOpts.withHostVerify(connectOpts.resolvePrivateKey({ host: h.host, port: h.port || 22, username: h.username, password: h.password, privateKey: h.privateKey, passphrase: h.passphrase, jump: (h && h.jump) || null }))
+      ? connectOpts.withHostVerify(connectOpts.resolvePrivateKey({ host: h.host, port: h.port || 22, username: h.username, password: h.password, privateKey: h.privateKey, passphrase: h.passphrase, jump: (h && h.jump) || null, verifyHostKey: h.verifyHostKey, autoTrustHostKey: h.autoTrustHostKey === true }))
       : null,
     sessionId: (h && h.sessionId) || null,
   })).filter((x) => x.hostOpts);

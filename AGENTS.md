@@ -126,6 +126,7 @@ npm run dist -- --win
 
 - 危险命令（rm -rf、dd、mkfs 等）在生产环境标记的主机执行前弹确认框
 - 主机指纹校验（known_hosts）；`autoTrustHostKey` 设置可跳过首次信任弹窗
+- **一次性连接必须沿用主连接的指纹口径**：`detectOsForTab`（系统探测）/ `batch:exec`（批量执行）/ AI `run_command` 的 payload 都要带 `verifyHostKey` + `autoTrustHostKey`，主进程 `withHostVerify` 再读这两项。漏传时：主连接 `verifyHostKey=false` 不写指纹 → 后台探测按默认校验 → 弹**首次连接同步原生框** → 主进程被阻塞，终端/心跳/DevTools 全冻住（现场表现「连接卡死 / Keepalive timeout」，2026-12-08 实际踩到）。回归 `verify-host-trust.js` #22–#29。
 - **不要提交**：`.polaris-data/`、`*.har`、含真实凭据的脚本（verify-realdl/ui-dl/tcc 等）
 - **任何对外可见的文字都不许出现真实 IP / 内网地址 / 主机名 / 凭据串**（Release 说明、CHANGELOG、AGENTS/CONTEXT、docs、代码注释、UI placeholder、提交信息一律算）。本项目约定占位符：堡垒机 `h3c-bastion.example`、JumpServer `jms.example`、PVE `pve.example`、存储 `storage.example`、测试主机 `real-host.example`、HAR 文件写 `bastion-*.har`（测试脚本按**后缀**匹配 `*.har`，绝不写死带 IP 的文件名）、OTP/会话串写 `XXXX-XXXX OTP:YYYY-YYYY`。**改动了已发布的 Release 正文**：`gh release edit <tag> --notes-file <文档>` 就地改（本仓库 v1.0.17/18/21/22 已按此清理）
 
