@@ -3,9 +3,10 @@
  * verify-ssh-config-import.js — 端到端验证「~/.ssh/config 导入」IPC/UI 胶水
  *
  * 覆盖:
- *   ① 主进程 sessions:importExternal 对 .conf / 无扩展名 config 文件的解析(含 Host * 默认、IdentityFile ~ 展开);
- *   ② import-sshconfig 按钮存在、window.api.importSshConfig 已从 preload 暴露;
- *   ③ sessions:importSshConfig 往返:无 ~/.ssh/config 时返回 {ok:false,error},有文件时返回 {ok:true,rows}。
+ *   ① 导入窗只留 Excel(.xlsx):加密备份 / Xshell-iTerm2 / 粘贴文本的入口与 preload API 全部不存在;
+ *   ② window.api.importSshConfig 已从 preload 暴露(~/.ssh/config 是独立入口,不在导入窗里);
+ *   ③ sessions:importSshConfig 往返:假 HOME 的 ~/.ssh/config → rows(含 Host * 默认 / ProxyJump / warn);
+ *   ④ 渲染层 importSshConfigSelected() → 打开导入窗并预览(含多跳 warn 不静默)。
  *
  * 纯函数解析器由 verify-ssh-config.js 覆盖,这里只验证 IPC + 渲染层胶水,不碰真实 SSH。
  * 运行:node verify-ssh-config-import.js
@@ -85,41 +86,19 @@ const eq = (a, b, n) => { if (a === b) ok(n); else bad(n, `期望 ${JSON.stringi
     // 跳过并关闭首次使用自动弹出的新手引导,避免遮挡后续点击/断言
     await ev(c, `state.settings.onboardingDone = true; saveSettings(); var _om = document.getElementById('onboarding-modal'); if (_om) _om.classList.add('hidden'); true;`);
 
-    // ① preload 暴露 + 按钮存在
+    // ① 导入窗 = 只支持 Excel(.xlsx);其余格式的入口/API 必须彻底消失
     eq(await ev(c, `typeof window.api.importSshConfig`), 'function', 'preload 暴露 importSshConfig');
-    eq(await ev(c, `!!document.getElementById('import-sshconfig')`), true, '导入窗内存在「从 ~/.ssh/config 导入」按钮');
-    eq(await ev(c, `!!document.getElementById('import-external')`), true, '外部导入按钮仍在');
+    eq(await ev(c, `typeof window.api.importBackup`), 'undefined', 'preload 不再暴露 importBackup(.polaris 已删)');
+    eq(await ev(c, `typeof window.api.importExternal`), 'undefined', 'preload 不再暴露 importExternal(Xshell/iTerm2 已删)');
+    eq(await ev(c, `document.querySelectorAll('#import-modal #import-sshconfig,#import-modal #import-external,#import-modal #import-backup,#import-modal #import-text,#import-modal #import-backup-file,#import-modal #import-external-file').length`), 0, '导入窗内无 sshconfig/external/backup/text 入口');
+    eq(await ev(c, `document.getElementById('import-file').accept`), '.xlsx', '文件选择框只接受 .xlsx');
+    eq(await ev(c, `typeof window.api.exportSessions`), 'function', '导出仍走 exportSessions(Excel)');
 
-    // ② importExternal 对 .conf 文件解析(纯胶水:文件由渲染层传入)
-    const confPath = path.join(DIR, 'site.conf');
-    fs.writeFileSync(confPath, 'Host web\n  HostName 1.2.3.4\n  User root\n  Port 2222\n');
-    const r1 = await ev(c, `window.api.importExternal([${JSON.stringify(confPath)}])`);
-    eq(r1 && r1.ok, true, 'importExternal 解析 .conf 成功');
-    if (r1.ok) {
-      eq(r1.rows.length, 1, '  解析出 1 台主机');
-      eq(r1.rows[0].name, 'web', '  name=web');
-      eq(r1.rows[0].host, '1.2.3.4', '  HostName 取对');
-      eq(r1.rows[0].port, 2222, '  Port 取对');
-      eq(r1.rows[0].username, 'root', '  User 取对');
-    }
-
-    // ③ importExternal 对无扩展名 "config" 文件解析(Host * 默认 + IdentityFile ~ 展开)
-    const cfgPath = path.join(DIR, 'config');
-    fs.writeFileSync(cfgPath, 'Host *\n  User admin\n  IdentityFile ~/.ssh/id_rsa\nHost db\n  HostName 5.6.7.8\n');
-    const r2 = await ev(c, `window.api.importExternal([${JSON.stringify(cfgPath)}])`);
-    eq(r2 && r2.ok, true, 'importExternal 解析无扩展名 config 成功');
-    if (r2.ok) {
-      eq(r2.rows.length, 1, '  Host * 不生成会话,仅 db');
-      eq(r2.rows[0].name, 'db', '  name=db');
-      eq(r2.rows[0].username, 'admin', '  继承 Host * 的 User');
-      eq(r2.rows[0].privateKey, path.join(fakeHome, '.ssh', 'id_rsa'), '  IdentityFile ~ 按(假)HOME 展开');
-    }
-
-    // ④ sessions:importSshConfig 往返:用注入的 fakeHome 的 ~/.ssh/config
+    // ③ sessions:importSshConfig 往返:用注入的 fakeHome 的 ~/.ssh/config
     const r3 = await ev(c, `window.api.importSshConfig()`);
     eq(r3 && r3.ok, true, 'importSshConfig 读到 ~/.ssh/config(假 HOME)');
     if (r3.ok) {
-      eq(r3.rows.length, 2, '  解析出 2 台');
+      eq(r3.rows.length, 2, '  解析出 2 台(www + bad)');
       eq(r3.rows[0].name, 'www', '  name=www');
       eq(r3.rows[0].host, '10.0.0.9', '  HostName=10.0.0.9');
       eq(r3.rows[0].privateKey, path.join(fakeHome, '.ssh', 'id_ed25519'), '  IdentityFile 展开');
@@ -129,10 +108,10 @@ const eq = (a, b, n) => { if (a === b) ok(n); else bad(n, `期望 ${JSON.stringi
       eq(!!r3.rows[1].warn, true, '  推不出跳板机(多跳)→ 带 warn 而不是报错');
     }
 
-    // ⑤ 点击按钮 → 导入弹窗出现并进入预览(通过 import-modal 可见性验证渲染端胶水)
-    await ev(c, `document.getElementById('import-sshconfig').click()`);
-    await sleep(500);
-    eq(await ev(c, `!document.getElementById('import-modal').classList.contains('hidden')`), true, '点击按钮后导入弹窗打开');
+    // ④ 渲染层 importSshConfigSelected()(空态卡片/新手引导/命令面板的入口)→ 导入窗 + 预览
+    await ev(c, `importSshConfigSelected()`);
+    await sleep(700);
+    eq(await ev(c, `!document.getElementById('import-modal').classList.contains('hidden')`), true, 'importSshConfigSelected() 打开导入弹窗');
     // 预览数量文本应包含 "www"
     const previewTxt = await ev(c, `(document.getElementById('import-result')||{}).innerText || (document.getElementById('import-summary')||{}).innerText || ''`);
     console.log('    (预览内容) ', JSON.stringify(String(previewTxt).slice(0, 120)));

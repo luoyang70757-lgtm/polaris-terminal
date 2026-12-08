@@ -5,7 +5,7 @@
  * 每个函数对应主进程的一个 IPC 通道。
  */
 
-const { contextBridge, ipcRenderer, clipboard, webUtils } = require('electron');
+const { contextBridge, ipcRenderer, clipboard } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
   // 运行平台(仅读值):渲染层据此裁掉「本机根本没有」的字体预设等平台相关项
@@ -16,11 +16,8 @@ contextBridge.exposeInMainWorld('api', {
   updateSession: (id, s) => ipcRenderer.invoke('sessions:update', id, s),
   removeSession: (id) => ipcRenderer.invoke('sessions:remove', id),
   importSessions: (list) => ipcRenderer.invoke('sessions:import', list),
-  exportSessions: (rows, password) => ipcRenderer.invoke('sessions:export', { rows, password }),
-  importBackup: (buf, password) => ipcRenderer.invoke('sessions:importBackup', { buf, password }),
-  importExternal: (files) => ipcRenderer.invoke('sessions:importExternal', { files }),
+  exportSessions: (rows) => ipcRenderer.invoke('sessions:export', { rows }),
   importSshConfig: () => ipcRenderer.invoke('sessions:importSshConfig'),
-  getPathForFile: (file) => webUtils.getPathForFile(file),
   saveTemplate: () => ipcRenderer.invoke('template:save'),
   pickKeyFile: () => ipcRenderer.invoke('pick:keyFile'),
 

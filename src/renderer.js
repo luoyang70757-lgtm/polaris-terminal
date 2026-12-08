@@ -334,17 +334,11 @@ const els = {
 
   // 导入/导出已移到"文件"菜单,这里不再放按钮
   importModal: $('import-modal'),
-  importText: $('import-text'),
   importResult: $('import-result'),
   importSave: $('import-save'),
   importCancel: $('import-cancel'),
   importExcel: $('import-excel'),
   importFile: $('import-file'),
-  importBackup: $('import-backup'),
-  importBackupFile: $('import-backup-file'),
-  importExternal: $('import-external'),
-  importExternalFile: $('import-external-file'),
-  importSshConfig: $('import-sshconfig'),
   importTemplate: $('import-template'),
   importOverwrite: $('import-overwrite'),
 
@@ -512,16 +506,6 @@ const els = {
   kbdFields: $('kbd-fields'),
   kbdOk: $('kbd-ok'),
   kbdCancel: $('kbd-cancel'),
-  filePwdModal: $('file-pwd-modal'),
-  filePwdTitle: $('file-pwd-title'),
-  filePwdHint: $('file-pwd-hint'),
-  filePwdLabel: $('file-pwd-label'),
-  filePwdInput: $('file-pwd-input'),
-  filePwdInput2: $('file-pwd-input2'),
-  filePwdConfirmWrap: $('file-pwd-confirm-wrap'),
-  filePwdMsg: $('file-pwd-msg'),
-  filePwdOk: $('file-pwd-ok'),
-  filePwdCancel: $('file-pwd-cancel'),
   // AI 助手
   btnAi: $('btn-ai'),
   aiPanel: $('ai-panel'),
@@ -1006,53 +990,10 @@ async function changePassword() {
   }
 }
 
-// ---- 备份文件密码弹窗(导出设密码 set / 导入输密码 enter) ----
-let filePwdAction = null; // { type:'export', data } | { type:'import', buf }
-function promptFilePwd(mode, action, detail) {
-  filePwdAction = action;
-  const isSet = mode === 'set';
-  els.filePwdTitle.textContent = isSet ? '设置导出密码' : '输入备份密码';
-  els.filePwdHint.textContent = isSet
-    ? (detail ? detail + ' ' : '') + '备份文件会用这个密码加密,导入时需输入它。'
-    : '请输入该备份文件当初设置的密码。';
-  els.filePwdConfirmWrap.classList.toggle('hidden', !isSet);
-  els.filePwdInput.value = '';
-  els.filePwdInput2.value = '';
-  els.filePwdMsg.classList.add('hidden');
-  els.filePwdModal.classList.remove('hidden');
-  focusModalInput(els.filePwdModal, els.filePwdInput);
-}
-function closeFilePwd() { filePwdAction = null; els.filePwdModal.classList.add('hidden'); }
-async function confirmFilePwd() {
-  const action = filePwdAction;
-  const isSet = !els.filePwdConfirmWrap.classList.contains('hidden');
-  const p1 = els.filePwdInput.value;
-  const showErr = (m) => { els.filePwdMsg.textContent = m; els.filePwdMsg.classList.remove('hidden'); };
-  if (!p1) { showErr('请输入密码'); return; }
-  if (isSet) {
-    if (p1.length < 8) { showErr('密码至少 8 位'); return; }
-    if (p1 !== els.filePwdInput2.value) { showErr('两次密码不一致'); return; }
-  }
-  closeFilePwd();
-  if (!action) return;
-  if (action.type === 'export') {
-    const res = await window.api.exportSessions(action.data, p1);
-    if (res && res.ok) setStatus(`已导出 ${res.count} 个会话(加密) → ${res.path}`, 'var(--green)');
-    else if (res && !res.canceled) alert(res && res.error ? res.error : '导出失败');
-  } else if (action.type === 'import') {
-    const res = await window.api.importBackup(action.buf, p1);
-    if (res && res.ok) {
-      els.importResult.innerHTML = '';
-      setImportPreview(rowsToSessions(res.rows)); // 先预览,点"导入"才提交
-    } else {
-      els.importResult.innerHTML = `<span class="bad">${(res && res.error) || '导入失败'}</span>`;
-    }
-  }
-}
-
-// 从 ~/.ssh/config 一键导入:读默认路径 → 主进程解析 → 打开导入弹窗预览(密码/私钥口令需重新填)
+// 从 ~/.ssh/config 一键导入(读默认路径 → 主进程解析 → 打开导入弹窗预览,密码/私钥口令需重新填)
+// 补充:导入窗内已不提供该按钮(导入窗只保留 Excel);入口在会话列表空态卡片/新手引导/命令面板。
 async function importSshConfigSelected() {
-  openImportModal(); // 先打开弹窗(从导入窗内按钮或首次使用空态卡片点都能用)
+  openImportModal(); // 先打开弹窗
   const res = await window.api.importSshConfig();
   if (res && res.ok) {
     els.importResult.innerHTML = '';
@@ -1060,35 +1001,6 @@ async function importSshConfigSelected() {
   } else {
     els.importResult.innerHTML = `<span class="bad">${(res && res.error) || '解析失败'}</span>`;
   }
-}
-
-// 从 Xshell/iTerm2/SSH config 导入:选文件 → 主进程解析 → 预览(密码需重新填,Xshell 加密无法还原)
-async function importExternalSelected() {
-  const files = els.importExternalFile.files;
-  if (!files || !files.length) return;
-  els.importExternalFile.value = '';
-  const paths = [];
-  for (const f of files) {
-    const p = window.api.getPathForFile ? window.api.getPathForFile(f) : f.path;
-    if (p) paths.push(p);
-  }
-  if (!paths.length) { alert('无法获取文件路径'); return; }
-  const res = await window.api.importExternal(paths);
-  if (res && res.ok) {
-    els.importResult.innerHTML = '';
-    setImportPreview(res.rows);
-  } else {
-    els.importResult.innerHTML = `<span class="bad">${(res && res.error) || '解析失败'}</span>`;
-  }
-}
-
-// 从加密备份(.polaris)导入:选文件 → 输密码 → 解密解析 → 统一导入
-async function importBackupSelected() {
-  const file = els.importBackupFile.files[0];
-  if (!file) return;
-  els.importBackupFile.value = ''; // 允许下次再选同一文件
-  const buf = await file.arrayBuffer();
-  promptFilePwd('enter', { type: 'import', buf });
 }
 
 // 把字体大小/字体应用到所有已打开的终端
@@ -1840,34 +1752,37 @@ function recordRecent(sessionId) {
   saveRecent();
 }
 
+// 导出会话到 Excel(.xlsx):导入/导出只保留这一种格式(加密备份/CSV 已删除)。
+// 密码列与导入模板一致,文件里是明文 → 提示用户妥善保管。
+async function exportSessionsToXlsx(data) {
+  const res = await window.api.exportSessions(data);
+  if (res && res.ok) {
+    setStatus(`已导出 ${res.count} 个会话 → ${res.path}(含明文密码,请妥善保管)`, 'var(--green)');
+  } else if (res && !res.canceled) {
+    alert((res && res.error) || '导出失败');
+  }
+}
+
 // 导出会话:选中分组→导该分组(含子分组);否则 勾选 > 搜索 > 全部(与选择逻辑同步)
 async function exportSessions() {
   const checked = selectedSessions(); // 复选框勾选的会话
   const filter = (els.inputSessionSearch.value || '').trim();
-  let rows, label;
+  let rows;
   if (state.activeGroupId != null) {
     const ids = new Set(collectGroupAndDescendants(Number(state.activeGroupId)));
     rows = state.sessions.filter((s) => ids.has(Number(s.group_id)));
-    const g = state.groups.find((x) => Number(x.id) === Number(state.activeGroupId));
-    label = `分组「${g ? g.name : ''}」(含子分组)共 ${rows.length} 台`;
   } else if (checked.length) {
     rows = checked;
-    label = `勾选的 ${rows.length} 台主机`;
   } else if (filter) {
     rows = filterSessions(filter);
-    label = `搜索「${filter}」的结果 ${rows.length} 台`;
   } else {
     rows = state.sessions;
-    label = `全部会话 ${rows.length} 台`;
   }
   if (!rows.length) { alert('没有可导出的会话'); return; }
-  const data = rows.map((s) => ({
+  await exportSessionsToXlsx(rows.map((s) => ({
     name: s.name, host: s.host, port: s.port, username: s.username,
     password: s.password || '', group: s.group_name || '默认分组',
-  }));
-  // 不再先弹原生 confirm():Windows 上原生对话框/菜单关闭后焦点恢复不稳定,
-  // 会把刚打开的密码框焦点抢走。数量/加密说明直接放到密码弹窗提示里。
-  promptFilePwd('set', { type: 'export', data }, `将导出 ${label}。`); // 设导出密码 → 加密导出
+  })));
 }
 
 // 导出指定分组的全部会话(分组右键菜单"导出此分组")
@@ -1875,12 +1790,10 @@ async function exportGroup(gid, groupName) {
   const ids = new Set(collectGroupAndDescendants(Number(gid)));
   const rows = state.sessions.filter((s) => ids.has(Number(s.group_id)));
   if (!rows.length) { alert(`分组「${groupName}」没有会话可导出`); return; }
-  const data = rows.map((s) => ({
+  await exportSessionsToXlsx(rows.map((s) => ({
     name: s.name, host: s.host, port: s.port, username: s.username,
     password: s.password || '', group: groupName || '默认分组',
-  }));
-  // 同 exportSessions:去掉原生 confirm,避免 Windows 焦点恢复问题
-  promptFilePwd('set', { type: 'export', data }, `将导出分组「${groupName}」的 ${rows.length} 个会话。`);
+  })));
 }
 
 // 搜索词是完整 IP 地址(4 段点分十进制)→ 对主机 IP 精确匹配,避免子串误伤(搜 1.10 命中 1.100)
@@ -1937,7 +1850,7 @@ function buildEmptyHostCard() {
     actions.appendChild(b);
   };
   mk('➕ 新建会话', '新建一台主机/堡垒机连接会话', () => openSessionModal(null), true);
-  mk('📄 批量导入', '从 CSV/Excel/备份批量导入主机', () => openImportModal());
+  mk('📄 批量导入', '从 Excel(.xlsx) 批量导入主机', () => openImportModal());
   mk('🔑 导入 ~/.ssh/config', '直接读 ~/.ssh/config 生成会话(密码/口令需重新填)', () => importSshConfigSelected());
   mk('⚡ 快捷连接', '输入 user@host[:port] 临时直连,不保存会话', () => toggleQuickConnect());
 
@@ -4082,7 +3995,7 @@ async function cloneSession(s) {
 // 批量导入主机(第 5 课)
 // =====================================================================
 // 把"二维数组行"(每行 = [名称,主机,端口,用户名,密码,分组])转成会话对象并校验。
-// 粘贴文本 和 Excel 文件解析完都变成这种行,再走这里统一处理。
+// Excel(.xlsx)文件解析完就是这种行,再走这里统一处理(导入只支持 xlsx)。
 function rowsToSessions(rows) {
   const out = [];
   for (const [idx, row] of rows.entries()) {
@@ -4107,29 +4020,15 @@ function rowsToSessions(rows) {
   return out;
 }
 
-// 解析粘贴的文本:每行一台,逗号分隔 名称,主机,端口,用户名,密码,分组。
-function parseHostLines(text) {
-  const lines = text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
-  // 首行若是表头(如 名称,主机,...)就跳过
-  const data = lines.filter((l, i) => {
-    if (i !== 0) return true;
-    const parts = l.split(',');
-    return !(/名称|主机|host/i.test(parts[0] || '') && parts.length <= 2);
-  });
-  return rowsToSessions(data.map((l) => l.split(',')));
-}
-
 function openImportModal() {
-  els.importText.value = '';
   els.importResult.innerHTML = '';
   els.importFile.value = ''; // 清空上次选的文件
-  els.importBackupFile.value = '';
   pendingImport = null;      // 重新打开导入弹窗,待导入列表清空
   pendingUpdate = [];
   importDone = false;        // 重置完成状态
   els.importSave.textContent = '导入';
   els.importModal.classList.remove('hidden');
-  els.importText.focus();
+  els.importExcel.focus();
 }
 
 function closeImportModal() {
@@ -4213,20 +4112,17 @@ function setImportPreview(sessions) {
   els.importResult.innerHTML = html;
 }
 
-// 点"导入":导入完成后再点=关闭弹窗;否则优先提交文件待导入列表,或解析粘贴文本
+// 点"导入":导入完成后再点=关闭弹窗;否则提交 Excel 文件解析出的待导入列表
 async function doImport() {
   if (importDone) { closeImportModal(); return; } // 已完成 → 按钮变"完成",点了关弹窗
-  if (pendingImport != null) {
-    // 文件解析好的待导入列表(新增 + 覆盖更新)
-    await commitImport(pendingImport, pendingUpdate);
-    pendingImport = null;
-    pendingUpdate = [];
-  } else {
-    // 粘贴文本:同样按"覆盖更新"勾选处理
-    const sessions = parseHostLines(els.importText.value);
-    const { toImport, toUpdate } = buildImportList(sessions);
-    await commitImport(toImport, toUpdate);
+  if (pendingImport == null && !pendingUpdate.length) {
+    els.importResult.innerHTML = '<span class="bad">请先点「从 Excel 文件导入(.xlsx)」选择文件。</span>';
+    return;
   }
+  // Excel 解析好的待导入列表(新增 + 覆盖更新)
+  await commitImport(pendingImport || [], pendingUpdate);
+  pendingImport = null;
+  pendingUpdate = [];
 }
 
 // 真正落库(新增 importMany + 覆盖 updateSession)+ 显示结果
@@ -4277,7 +4173,7 @@ async function saveTemplate() {
   els.importResult.innerHTML = `<div class="ok">模板已保存: ${res.path}</div>`;
 }
 
-// 方式二:Excel 文件导入
+// Excel(.xlsx)文件导入:导入只支持这一种格式
 // xlsx(930KB)不随首屏加载:只有真正选 Excel 导入时才注入脚本,减少 Windows 冷启动解析开销。
 let xlsxLoader = null;
 function loadXlsx() {
@@ -4297,6 +4193,10 @@ function loadXlsx() {
 async function importFromExcel() {
   const file = els.importFile.files[0];
   if (!file) return;
+  if (!/\.xlsx$/i.test(file.name)) {
+    els.importResult.innerHTML = '<span class="bad">只支持 .xlsx 文件(请在 Excel/WPS 里另存为 .xlsx 后再导入)</span>';
+    return;
+  }
   try {
     const XLSX = await loadXlsx();
     const buf = await file.arrayBuffer(); // 把文件读成二进制
@@ -10963,7 +10863,7 @@ els.probeClose.addEventListener('click', closeProbeModal);
 els.probeRun.addEventListener('click', runPortProbe);
 els.probeHost.addEventListener('keydown', (e) => { if (isEnterSubmit(e)) { e.preventDefault(); runPortProbe(); } });
 els.probePorts.addEventListener('keydown', (e) => { if (isEnterSubmit(e)) { e.preventDefault(); runPortProbe(); } });
-// 导入/导出已移到"文件"菜单(menu:import / menu:export)
+// 导入/导出已移到"文件"菜单(menu:import / menu:export);导入只支持 Excel(.xlsx)
 // 修改密码
 els.setPwd.addEventListener('click', openPwdModal);
 els.pwdSave.addEventListener('click', changePassword);
@@ -10973,18 +10873,9 @@ els.ansiReset.addEventListener('click', resetAnsi);
 els.confirmPwdOk.addEventListener('click', confirmPwdOk);
 els.confirmPwdCancel.addEventListener('click', confirmPwdCancel);
 els.importSave.addEventListener('click', doImport);
-// 手动改了粘贴文本 → 之前选文件解析的"待导入"作废(导入按钮改走文本)
-els.importText.addEventListener('input', () => { pendingImport = null; });
 els.importCancel.addEventListener('click', closeImportModal);
 els.importExcel.addEventListener('click', () => els.importFile.click()); // 按钮 → 触发隐藏的文件选择框
 els.importFile.addEventListener('change', importFromExcel); // 选中文件后解析导入
-// 从加密备份(.polaris)导入
-els.importBackup.addEventListener('click', () => els.importBackupFile.click());
-els.importBackupFile.addEventListener('change', importBackupSelected);
-// 从 Xshell/iTerm2 导入
-els.importExternal.addEventListener('click', () => els.importExternalFile.click());
-els.importExternalFile.addEventListener('change', importExternalSelected);
-els.importSshConfig.addEventListener('click', importSshConfigSelected);
 // 新手引导向导
 els.obNext.addEventListener('click', obNext);
 els.obBack.addEventListener('click', obBack);
@@ -10995,12 +10886,6 @@ els.obImportSsh.addEventListener('click', () => { closeOnboarding(true); importS
 els.obImportBatch.addEventListener('click', () => { closeOnboarding(true); openImportModal(); });
 els.obNewSession.addEventListener('click', () => { closeOnboarding(true); openSessionModal(null); });
 els.obQuick.addEventListener('click', () => { closeOnboarding(true); toggleQuickConnect(); });
-// 备份文件密码弹窗
-els.filePwdOk.addEventListener('click', confirmFilePwd);
-els.filePwdCancel.addEventListener('click', closeFilePwd);
-els.filePwdInput.addEventListener('keydown', (e) => { if (isEnterSubmit(e)) { e.preventDefault(); confirmFilePwd(); } });
-els.filePwdInput2.addEventListener('keydown', (e) => { if (isEnterSubmit(e)) { e.preventDefault(); confirmFilePwd(); } });
-
 // 弹窗焦点锁:任何弹窗打开期间,焦点被终端/原生菜单/堡垒机 webview 抢回时,
 // 自动拉回最上层弹窗里的第一个可输入元素(否则按键会漏进终端,密码框永远为空)。
 document.addEventListener('focusin', () => {
@@ -12472,7 +12357,8 @@ const COMMANDS = [
   { name: '调试面板', hint: '⌘⇧D', run: () => toggleDebugPanel() },
   { name: 'AI 助手', hint: '⌘⇧A', run: () => toggleAiPanel() },
   { name: '端口探测', hint: '', run: () => openProbeModal() },
-  { name: '导入主机', hint: '', run: () => openImportModal() },
+  { name: '导入主机(Excel)', hint: '.xlsx', run: () => openImportModal() },
+  { name: '导入 SSH 配置', hint: '~/.ssh/config', run: () => importSshConfigSelected() },
   { name: '导出会话', hint: '', run: () => exportSessions() },
   { name: '堡垒机面板', hint: '', run: () => openBastionPanel() },
   { name: 'JumpServer 资产', hint: '', run: () => openJmsModal() },

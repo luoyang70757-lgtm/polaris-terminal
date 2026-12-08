@@ -862,25 +862,9 @@ input[type="checkbox"] {
 
 .import-methods { margin-bottom: 8px; }
 .import-methods .btn-ghost { font-size: var(--fs-base); padding: 8px 14px; }
-.import-or { text-align: center; font-size: var(--fs-sm); color: var(--text-dim); margin: 4px 0 8px; }
 
 .import-hint { font-size: var(--fs-md); color: var(--text-dim); line-height: 1.7; margin-bottom: 10px; }
 .import-hint code { background: var(--input-bg, #1a1b1e); border: 1px solid var(--border); border-radius: 3px; padding: 1px 5px; font-size: var(--fs-sm); color: var(--orange); }
-
-.import-text {
-  width: 100%;
-  height: 140px;
-  background: var(--input-bg, #1a1b1e);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  color: var(--text);
-  padding: 8px 10px;
-  font-family: Menlo, Consolas, monospace;
-  font-size: var(--fs-md);
-  outline: none;
-  resize: vertical;
-}
-.import-text:focus { border-color: var(--accent); }
 
 .import-result { margin-top: 10px; font-size: var(--fs-md); line-height: 1.7; }
 .import-result.ok { color: var(--green); }

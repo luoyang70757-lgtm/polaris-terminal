@@ -152,6 +152,8 @@ Polaris（北极星）— Electron SSH/SFTP 终端。开发主线：**参考 Cha
 
 40. **H3C 证书放行时机**（2026-11-03，main.js + lib/h3c-api.js）：Electron `setCertificateVerifyProc` 的结果会被网络服务缓存；H3C webview 先登录时可能把 `ERR_CERT_AUTHORITY_INVALID` 缓存下来，h3c-api 首次请求才懒安装放行已来不及。修法：`app.whenReady` 一开始（任何 webview/请求之前）对 `persist:bastion` 安装 `callback(0)`；h3c-api 保留懒安装兜底，并在捕获 `ERR_CERT_*` 时重新安装 + 重试一次（诊断包实测手动重试第三次才成功）。回归：`verify-h3c-cert.js`（含 webview 先走自签名 HTTPS 再调原生 API）。
 
+41. **会话导入/导出只保留 Excel(.xlsx)**（2026-12，lib/session-ipc.js + lib/sessions-xlsx.js + renderer.js）：产品要求砍掉多格式导入导出，只留 xlsx。① **删**：加密备份(.polaris，CSV+AES)的导入/导出、Xshell(.xsh)/iTerm2(JSON)/SSH config **选文件**导入（`sessions:importExternal` + `parseIniText`）、手动粘贴文本（`parseHostLines` + `#import-text`）、导出密码弹窗（`#file-pwd-modal` + `promptFilePwd/confirmFilePwd`，v1.0.48/49 的焦点修复随之失效、`verify-export-password.js` 删除）；② **新增** `lib/sessions-xlsx.js`（纯函数 + 调用方传入 XLSX）：第一张 `会话列表` 用导入模板同款表头/列序（端口写数字，分组缺省「默认分组」），第二张 `说明` 写明密码为明文；`sessions:export` 惰性 `require('xlsx')`、只弹 `.xlsx` 保存框、缺扩展名补 `.xlsx`，返回 `{ok,path,count}` 由状态栏提示「含明文密码」；③ **导入**：`accept=".xlsx"` + `importFromExcel()` 扩展名硬校验（非 xlsx 红字拒绝），`doImport` 只提交文件解析结果；④ **`~/.ssh/config` 一键导入保留**（独立入口：空态卡片/新手引导/命令面板，导入窗内按钮已删），它读系统配置、不是文件导入格式，`lib/ssh-config.js` 与 `verify-ssh-config.js`（41 条纯 Node）不动；⑤ 回归：`verify-sessions-xlsx.js`（33 条纯 Node：结构/往返/源码守卫）、`verify-ssh-config-import.js`（15 条 e2e，已去掉 importExternal 段）。
+
 ## 运行与调试
 
 ```bash
