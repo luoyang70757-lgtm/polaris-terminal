@@ -1,47 +1,33 @@
-# Polaris v1.0.5（2026-11-03）
+# Polaris v1.0.5（2026-12-08）
 
-## 修复：H3C `ERR_CERT_AUTHORITY_INVALID`
+会话导入/导出收敛成一种格式：**Excel `.xlsx`**。加密备份、Xshell/iTerm2、手动粘贴等多格式入口全部删除，导入窗只剩「从 Excel 导入」+「下载模板」。Windows 版为**便携版**（免安装，每次启动自解压）。
 
-**现象**：请求堡垒机连接失败：
+## 导入/导出只保留 Excel(.xlsx)
 
-```
-无法连接堡垒机(net::ERR_CERT_AUTHORITY_INVALID)
-```
+- **导出 = 直接生成 `.xlsx`**：
+  - 第一张表「会话列表」的表头/列序与导入模板完全一致：`名称,主机,端口,用户名,密码,分组`，端口按数字写入
+  - 第二张表「说明」写明列含义、分组默认值与**密码为明文**的提醒
+  - 分组右键「导出此分组」、菜单「导出会话(Excel)…」、命令面板都走同一条链路
+  - 导出成功后状态栏提示「含明文密码，请妥善保管」
+- **导入只认 `.xlsx`**：文件选择框限定 `.xlsx`，选到 `.xls`/CSV 等会直接提示「只支持 .xlsx 文件（请在 Excel/WPS 里另存为 .xlsx 后再导入）」；首行表头自动识别跳过，`名称/主机/端口/用户名/密码/分组` 与模板一致
+- **删掉的旧入口**：
+  - 加密备份 `.polaris`（导入 + 导出、导出密码弹窗与 8 位校验）
+  - Xshell `.xsh` / iTerm2 JSON / 手选 SSH config 文件导入
+  - 手动粘贴文本导入
+- **保留**：`~/.ssh/config` 一键导入仍是独立功能（空态卡片 / 新手引导 / 命令面板，读系统配置生成会话，含 ProxyJump 解析），不在导入窗里
+- 原生菜单同步改为「导入主机(Excel)…」「导出会话(Excel)…」
 
-**根因**：
+## 升级说明（重要）
 
-- `setCertificateVerifyProc` 的校验结果会被 Chromium 网络服务**缓存**；
-- H3C webview 先登录时，可能把“证书校验失败”结果缓存下来；
-- h3c-api 在首次请求时才懒安装证书放行，已经来不及覆盖缓存；
-- 所以同一 `accessUrl` 有时要点两三次/等一会儿才成功。
-
-**修复**：
-
-1. `app.whenReady` 一开始（任何 webview/HTTP 请求之前）就对 `persist:bastion`
-   安装 `setCertificateVerifyProc(callback(0))`；
-2. h3c-api 保留懒安装兜底；
-3. 捕获 `ERR_CERT_*` 时重新安装放行并**自动重试一次**，不再让用户手动点三次。
+- **旧 `.polaris` 加密备份在 v1.0.5 里无法再导入**。如果手里还有这种备份：先用旧版（≤ v1.0.4）导入，再用 v1.0.5 导出成 `.xlsx` 留档
+- 旧 CSV / Xshell / iTerm2 数据：按导入模板（`名称,主机,端口,用户名,密码,分组`）整理成 `.xlsx` 即可；`~/.ssh/config` 继续用一键导入
+- 便携版：下载 `Polaris.Portable.1.0.5.exe` 直接运行；未签名包首次运行可能被 SmartScreen 提示，选「更多信息 → 仍要运行」
+- 数据目录不变（默认 `%USERPROFILE%\.jms-terminal`），升级不会动会话、密码与已保存的堡垒机配置
 
 ## 回归
 
-- `verify-h3c-cert.js`：1/1
-  - 新增“webview 先走自签名 HTTPS，再调原生 API”的复现路径
-- `verify-h3c-native.js`：15/15
-
-## 如果仍复现
-
-1. 确认版本是 **v1.0.5**；
-2. 完全退出应用再启动（让 Chromium 网络服务重新初始化证书缓存）；
-3. 检查系统时间是否正确、是否有企业代理/杀软做了 HTTPS 中间人；
-4. 仍失败请导出堡垒机诊断包，日志里应能看到：
-   - `[MAIN] 已放行 persist:bastion 堡垒机自签名证书`
-   - 或 `[H3C] 证书校验失败,重新安装放行后重试一次`
-
-## 安装包
-
-| 文件 | 说明 |
-|---|---|
-| `Polaris.Setup.1.0.5.exe` | NSIS 安装版（推荐，支持自动更新） |
-| `Polaris.Portable.1.0.5.exe` | portable 免安装版（手动下载） |
-| `latest.yml` | 自动更新版本/哈希清单 |
-| `Polaris.Setup.1.0.5.exe.blockmap` | 差分下载元数据 |
+- 新增 `verify-sessions-xlsx.js`（33 条纯 Node）：工作簿结构、写盘往返（含逗号/引号/换行/中文/emoji）、明文说明、源码守卫
+- `verify-ssh-config-import.js` 15 条 e2e：导入窗无旧入口、`~/.ssh/config` 往返与 warn 预览
+- `verify-onboarding.js` 24/24、`verify-xlsx-lib.js` 4/4
+- `node run-verify.js --pure`：15/15 脚本、407 断言（开发机 macOS）
+- Windows 版由 GitHub Actions 在 `windows-latest` 上原生编译
