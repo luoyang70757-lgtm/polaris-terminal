@@ -101,8 +101,9 @@ const termText = async (c, sid) => {
     for (let i = 0; i < 20; i++) { granted = mockLog.join('\n').match(/\[SUDO\] 密码正确/); if (granted) break; await sleep(250); }
     if (granted) ok('终端出现 [sudo] password 提示 → 自动发送会话密码,mock 校验通过');
     else bad('未检测到自动发送(无 [SUDO] 密码正确)', mockLog.slice(-3).join(' | '));
-    await sleep(400);
-    const buf1 = await termText(c, sid);
+    // mock 已确认发送成功,终端文本可能晚一拍才渲染 → 轮询等它出现(否则下一次断言会把这次成功算成"又发了一次")
+    let buf1 = '';
+    for (let i = 0; i < 20; i++) { buf1 = await termText(c, sid); if (buf1.includes('(sudo) 密码正确')) break; await sleep(250); }
     if (buf1.includes('(sudo) 密码正确')) ok('终端显示授权成功文本'); else bad('终端未见 (sudo) 密码正确', (buf1.match(/.{0,40}sudo.{0,40}/s) || [buf1.slice(-80)])[0]);
 
     // ② 关闭状态:再次 sudo → 不再自动发送(无新增 [SUDO] 授权,终端停在等待提示)
