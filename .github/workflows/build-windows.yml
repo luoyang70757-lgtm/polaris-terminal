@@ -33,6 +33,10 @@ jobs:
       # tag 发布前也跑一遍纯 Node 断言(数百条,秒级):避免测试红着照样把包发出去。
       - name: Run pure-node assertions
         run: node run-verify.js --pure
+      # 导出/导入密码加密是最近新增的关键链路,纯 Node 覆盖不到真实 Electron UI。
+      # Windows runner 自带桌面会话,脚本会自己拉起 Electron + CDP,约 20s。
+      - name: Run export-encryption e2e
+        run: node verify-export-encrypt.js
       - name: Build Windows packages
         # 发布统一交给下面的 release job（softprops/action-gh-release + GITHUB_TOKEN）。
         # 必须显式 --publish never：electron-builder 26 在 tag 构建时会尝试隐式发布，
