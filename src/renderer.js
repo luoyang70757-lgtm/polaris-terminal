@@ -1019,7 +1019,7 @@ async function importSshConfigSelected() {
     els.importResult.innerHTML = '';
     setImportPreview(res.rows);
   } else {
-    els.importResult.innerHTML = `<span class="bad">${(res && res.error) || '解析失败'}</span>`;
+    els.importResult.innerHTML = `<span class="bad">${escHtml((res && res.error) || '解析失败')}</span>`;
   }
 }
 
@@ -4102,7 +4102,7 @@ async function runPortProbe() {
   if (!ports.length) { alert('请填写端口(如 22,80,1000-1010)'); return; }
   els.probeRun.disabled = true;
   els.probeRun.textContent = `探测中...`;
-  els.probeResult.innerHTML = `<div class="probe-empty">正在探测 ${host} 的 ${ports.length} 个端口...</div>`;
+  els.probeResult.innerHTML = `<div class="probe-empty">正在探测 ${escHtml(host)} 的 ${ports.length} 个端口...</div>`;
   try {
     const res = await window.api.probePorts({ host, ports, timeoutMs: timeout });
     const rows = (res && res.length ? res : []).map((r) => {
@@ -4276,8 +4276,11 @@ function closeImportModal() {
 // ---- 会话文件密码弹窗(导出设密码 set / 导入输密码 enter) ----
 // 密码只用于这一个导出文件,与 App 解锁密码无关;明文不落盘、不写日志。
 let filePwdAction = null; // { type:'export', data } | { type:'import', buf }
+let filePwdBusy = false;  // 解密/导出进行中:防止连按 Enter 触发两次
+const FILE_PWD_MAX = 255; // 与 officecrypto-tool 的 255 位上限一致
 function promptFilePwd(mode, action, detail) {
   filePwdAction = action;
+  filePwdBusy = false;
   // 放到 DOM 末尾 → topVisibleModal()（焦点锁/按键路由取最后一个可见 .modal）一定认到它，
   // 避免「新手引导/设置窗还开着时导出，密码键被别的弹窗抢走」。
   try { document.body.appendChild(els.filePwdModal); } catch { /* ignore */ }
@@ -4291,14 +4294,23 @@ function promptFilePwd(mode, action, detail) {
   els.filePwdInput.value = '';
   els.filePwdInput2.value = '';
   els.filePwdMsg.classList.add('hidden');
+  els.filePwdOk.disabled = false;
   els.filePwdModal.classList.remove('hidden');
   focusModalInput(els.filePwdModal, els.filePwdInput);
 }
 function closeFilePwd() {
   filePwdAction = null;
+  filePwdBusy = false;
   els.filePwdModal.classList.add('hidden');
+  // 密码只服务这一次导出/导入:关闭就清掉,别让明文继续躺在隐藏输入框里
+  els.filePwdInput.value = '';
+  els.filePwdInput2.value = '';
+  els.filePwdMsg.textContent = '';
+  els.filePwdMsg.classList.add('hidden');
+  els.filePwdOk.disabled = false;
 }
 async function confirmFilePwd() {
+  if (filePwdBusy) return;
   const action = filePwdAction;
   const isSet = !els.filePwdConfirmWrap.classList.contains('hidden');
   const p1 = els.filePwdInput.value;
@@ -4307,7 +4319,8 @@ async function confirmFilePwd() {
     els.filePwdMsg.classList.remove('hidden');
     try { els.filePwdInput.focus(); els.filePwdInput.select(); } catch { /* ignore */ }
   };
-  if (!p1) { showErr('请输入密码'); return; }
+  if (!p1.trim()) { showErr('请输入密码'); return; }
+  if (p1.length > FILE_PWD_MAX) { showErr(`密码最多 ${FILE_PWD_MAX} 位`); return; }
   if (isSet) {
     if (p1.length < 8) { showErr('导出密码至少 8 位'); return; }
     if (p1 !== els.filePwdInput2.value) { showErr('两次密码不一致'); return; }
@@ -4323,15 +4336,22 @@ async function confirmFilePwd() {
     }
   } else if (action.type === 'import') {
     // 密码错时不要关弹窗:把错误显示在弹窗里让用户重输
+    filePwdBusy = true;
     els.filePwdOk.disabled = true;
-    const res = await window.api.openXlsx(action.buf, p1);
-    els.filePwdOk.disabled = false;
-    if (res && res.ok) {
-      closeFilePwd();
-      els.importResult.innerHTML = '';
-      await applyImportedXlsx(res.data);
-    } else {
-      showErr((res && res.error) || '密码错误,请重新输入');
+    try {
+      const res = await window.api.openXlsx(action.buf, p1);
+      // 解密期间用户点了取消/关了弹窗:结果直接丢弃,别把刚取消的文件继续导进去
+      if (filePwdAction !== action) return;
+      if (res && res.ok) {
+        closeFilePwd();
+        els.importResult.innerHTML = '';
+        await applyImportedXlsx(res.data);
+      } else {
+        showErr((res && res.error) || '密码错误,请重新输入');
+      }
+    } finally {
+      filePwdBusy = false;
+      els.filePwdOk.disabled = false;
     }
   }
 }
@@ -4339,7 +4359,8 @@ async function confirmFilePwd() {
 // 重名清单预览:去重后最多列 20 个,超出的用"…等 N 条"收尾(防止几百条刷屏)
 function dupNamesPreview(names) {
   const uniq = [...new Set(names)];
-  const shown = uniq.slice(0, 20).join('、');
+  // 返回的是要直接拼进 innerHTML 的片段:名字来自 Excel/配置,必须转义
+  const shown = uniq.slice(0, 20).map(escHtml).join('、');
   return uniq.length > 20 ? `${shown} 等共 ${uniq.length} 条` : shown;
 }
 
@@ -4379,8 +4400,9 @@ function buildImportList(sessions) {
 // 预览:解析结果展示出来,但不导入,等用户点"导入"
 // 导入行的非致命提示(目前只有 ProxyJump/ProxyCommand 推不出跳板机)——照常导入,只告诉用户要手动补
 function validWarns(sessions) {
+  // 返回值直接拼进 innerHTML(名称/原因可能来自 ~/.ssh/config),先转义
   return (sessions || []).filter((r) => r && !r.error && r.warn)
-    .map((r) => `⚠ ${r.name}: ${r.warn}`).slice(0, 8);
+    .map((r) => `⚠ ${escHtml(r.name)}: ${escHtml(r.warn)}`).slice(0, 8);
 }
 
 function setImportPreview(sessions) {
@@ -4391,10 +4413,10 @@ function setImportPreview(sessions) {
   els.importSave.textContent = '导入';
   let html = '';
   if (toImport.length || toUpdate.length) {
-    const names = toImport.map((s) => s.name).slice(0, 15).join('、');
+    const names = toImport.map((s) => escHtml(s.name)).slice(0, 15).join('、');
     html = `<div class="ok">已解析 <b>${toImport.length}</b> 台新增` + (toUpdate.length ? `, <b>${toUpdate.length}</b> 台将覆盖更新` : '') + `:</div>`;
     if (toImport.length) html += `<div class="ok">新增:${toImport.length > 15 ? `${names} 等` : names}</div>`;
-    if (toUpdate.length) html += `<div class="ok">覆盖更新:${toUpdate.map((u) => u.data.name).slice(0, 10).join('、')}${toUpdate.length > 10 ? ' 等' : ''}</div>`;
+    if (toUpdate.length) html += `<div class="ok">覆盖更新:${toUpdate.map((u) => escHtml(u.data.name)).slice(0, 10).join('、')}${toUpdate.length > 10 ? ' 等' : ''}</div>`;
     html += `<div class="ok">确认无误后,点下方「导入」按钮提交。</div>`;
   } else {
     const reason = [];
@@ -4402,11 +4424,11 @@ function setImportPreview(sessions) {
     if (errors.length) reason.push(`${errors.length} 条格式错误`);
     html = `<div class="bad">没有可导入的新条目${reason.length ? `: ${reason.join(', ')}` : ''}。</div>`;
     if (skippedDup.length) html += `<div class="bad">重名跳过: ${dupNamesPreview(skippedDup)}</div>`;
-    if (errors.length) html += `<div class="bad">格式错误行:<br/>${errors.map((e) => e.error).join('<br/>')}</div>`;
+    if (errors.length) html += `<div class="bad">格式错误行:<br/>${errors.map((e) => escHtml(e.error)).join('<br/>')}</div>`;
     els.importResult.innerHTML = html;
     return;
   }
-  if (errors.length) html += `<div class="bad">${errors.map((e) => e.error).join('<br/>')}</div>`;
+  if (errors.length) html += `<div class="bad">${errors.map((e) => escHtml(e.error)).join('<br/>')}</div>`;
   const warns = validWarns(sessions);
   if (warns.length) html += `<div class="bad">${warns.join('<br/>')}</div>`;
   if (skippedDup.length) html += `<div class="bad">重名跳过: ${dupNamesPreview(skippedDup)}</div>`;
@@ -4438,11 +4460,11 @@ async function commitImport(toImport, toUpdate) {
   }
   if (toImportList.length) {
     const res = await window.api.importSessions(toImportList);
-    if (!res.ok) { els.importResult.innerHTML = `<span class="bad">导入失败: ${res.error}</span>`; return; }
+    if (!res.ok) { els.importResult.innerHTML = `<span class="bad">导入失败: ${escHtml(res.error)}</span>`; return; }
     const fail = (res.results || []).filter((r) => !r.ok);
     imported = res.imported || 0;
     failCount += fail.length;
-    if (fail.length) html += `<div class="bad">${fail.map((f) => `${f.name || '?'}: ${f.error}`).join('<br/>')}</div>`;
+    if (fail.length) html += `<div class="bad">${fail.map((f) => `${escHtml(f.name || '?')}: ${escHtml(f.error)}`).join('<br/>')}</div>`;
   }
   if (toUpdateList.length) {
     for (const u of toUpdateList) {
@@ -4471,7 +4493,7 @@ async function saveTemplate() {
     if (res.error !== '已取消') alert(`保存模板失败: ${res.error}`);
     return;
   }
-  els.importResult.innerHTML = `<div class="ok">模板已保存: ${res.path}</div>`;
+  els.importResult.innerHTML = `<div class="ok">模板已保存: ${escHtml(res.path)}</div>`;
 }
 
 // Excel(.xlsx)文件导入:导入只支持这一种格式
@@ -4510,9 +4532,9 @@ async function importFromExcel() {
       promptFilePwd('enter', { type: 'import', buf });
       return;
     }
-    els.importResult.innerHTML = `<span class="bad">${(res && res.error) || '读取 Excel 失败'}</span>`;
+    els.importResult.innerHTML = `<span class="bad">${escHtml((res && res.error) || '读取 Excel 失败')}</span>`;
   } catch (err) {
-    els.importResult.innerHTML = `<span class="bad">读取 Excel 失败: ${err.message}</span>`;
+    els.importResult.innerHTML = `<span class="bad">读取 Excel 失败: ${escHtml(err.message)}</span>`;
   }
 }
 
@@ -4529,7 +4551,7 @@ async function applyImportedXlsx(data) {
     const hasHeader = /名称|主机|host/i.test(String(first[0] || '')) && first.length <= 6;
     setImportPreview(rowsToSessions(hasHeader ? rows.slice(1) : rows)); // 先预览,点"导入"才提交
   } catch (err) {
-    els.importResult.innerHTML = `<span class="bad">读取 Excel 失败: ${err.message}</span>`;
+    els.importResult.innerHTML = `<span class="bad">读取 Excel 失败: ${escHtml(err.message)}</span>`;
   }
 }
 
