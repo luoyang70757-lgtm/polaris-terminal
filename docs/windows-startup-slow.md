@@ -4,6 +4,8 @@
 
 **绝大多数情况不是代码慢，而是 Windows 发布物是 `portable` 单文件 exe。**
 
+> 现状（v1.0.6，2026-12）：Windows **只发布 portable**，v1.0.20 起已停止产出 NSIS 安装版。下文「方案 A 改用安装版」仅作历史记录，实际只能按「方案 B」缓解。
+
 `electron-builder` 的 portable 启动器（`node_modules/app-builder-lib/templates/nsis/portable.nsi`）每次双击都会：
 
 1. `RMDir /r $INSTDIR` —— 删除上次解压目录；
@@ -26,36 +28,25 @@
    [+300ms] 锁屏窗口已创建,等待页面加载
    [+520ms] 锁屏页面加载完成(用户可见)
    ```
-   - **第一行时间戳距双击很久（几秒~几十秒）** → 时间花在 portable 解压/杀软，代码侧无解，换安装版。
+   - **第一行时间戳距双击很久（几秒~几十秒）** → 时间花在 portable 解压/杀软，代码侧无解（已无安装版可换，见方案 B）。
    - 若 `main.js 加载开始 → 锁屏页面加载完成` 本身很慢，再按下文"代码侧优化"排查。
 3. 任务管理器观察：双击后先出现 `Polaris Portable <v>.exe`（NSIS 解压进程）占用磁盘，之后才出现 `Polaris.exe` —— 即为 portable 解压阶段。
 
 ## 解决方案
 
-### 方案 A（推荐）：改用安装版（NSIS）
+### 方案 A（历史）：安装版（NSIS，v1.0.20 起已停发）
 
-安装一次，之后启动只加载已解压好的文件，不再每次解压。本项目已把 Windows 构建目标改为**同时产出两种包**：
+安装版确实启动快（只加载已解压文件，不再每次解压），但项目已决定 Windows **只发 portable**，`npm run dist -- --win` 与 CI 都只产出 `Polaris.Portable.<v>.exe`。因此现在没有「换安装版」这条路径，保留本节只为解释历史差异。
 
-| 产物 | 启动速度 | 适用 |
-|---|---|---|
-| `Polaris Setup <v>.exe` | **快**（正常 Electron 启动） | 日常使用，推荐 |
-| `Polaris Portable <v>.exe` | 慢（每次自解压 ~200MB） | U 盘/免安装/无法安装的环境 |
-
-构建：`npm run dist -- --win`，`release/` 下会同时出现两个 exe。CI 同样会一起发布。
-
-> 数据迁移（portable → 安装版）：
-> - portable 的数据在 `<exe目录>\.Polaris\`；
-> - 安装版数据库/锁/指纹在 `%USERPROFILE%\.jms-terminal\`，界面设置/localStorage 在 `%APPDATA%\polaris\`。
-> - 迁移：先退出 app，把 `.Polaris\` 里的内容复制到上述两个目录（`data.bin`、`app.lock`、`known_hosts`、`sftp-partials.json`、`jms-servers.json`、`skills/`、`kb/`、`recordings/` 等 → `.jms-terminal\`；`Local Storage\`、`Network\` 等 Chromium 配置 → `%APPDATA%\polaris\`）。
-
-### 方案 B：继续用 portable 时的缓解措施
+### 方案 B：portable 启动慢的缓解措施（当前唯一可操作方案）
 
 1. **给 exe 与 `%TEMP%` 加 Defender 排除项**（设置 → 病毒和威胁防护 → 排除项）。企业环境需管理员策略。
 2. 把 exe 放在**本地 SSD**，不要放 OneDrive/网络盘/U 盘。
 3. **确认 `%TEMP%` 在本机磁盘**：`echo %TEMP%`。企业 GPO 常把 TEMP 重定向到网络盘，portable 每次往网络盘解压 200MB 会慢到 1–2 分钟。
 4. 关闭该目录的 Windows 搜索索引。
-5. 接受"每次启动慢"，或改用方案 A。
+5. 接受"每次启动慢"（当前没有安装版可选）。
    - `portable.unpackDirName` 无法解决：portable.nsi 每次仍然 `RMDir /r` 后重新解压。
+6. **不要期待自动更新**：便携版走「手动下载 `Polaris.Portable.<v>.exe`、替换旧 exe」；数据在 exe 同级 `.Polaris\`，替换 exe 不会丢。
 
 ### 方案 C：硬件加速（可选）
 
@@ -73,7 +64,7 @@ Polaris.exe
 | 改动 | 收益 |
 |---|---|
 | `xlsx` 从主进程启动路径移除，改为生成 Excel 模板时 `require` | 少解析约 1MB JS |
-| `tar` 改为目录打包上传时 `require` | 少解析打包库 |
+| `tar` 从应用直接依赖移除（仅 electron-builder 构建链需要） | 运行时少一个包，`npm audit --omit=dev` 归零 |
 | `ssh2` 改为惰性加载 + 首屏 2.5s 后空闲预热 | 启动少解析最重的依赖（Windows 上可达数百毫秒），首次连接也不等 |
 | 渲染层 `xlsx.full.min.js`（930KB）改为 Excel 导入时动态注入 | 首屏少解析 930KB |
 | V8 编译缓存（`<userData>/v8-compile-cache`） | 第二次启动跳过主进程模块重复解析 |
@@ -84,9 +75,7 @@ Polaris.exe
 | 生产包不再包含 `mock/**` | 包更小（mock 仅 `--dev` 使用） |
 | portable 解压阶段显示品牌启动图（`build/splash.bmp`） | 慢解压时不再是“点了没反应”，有视觉反馈 |
 | 新增 `startup-error.log` 分段打点 | 下次可直接定位慢在哪一段 |
-| Windows 构建新增 NSIS 安装版 | 根治 portable 每次解压 |
 
 ## 预期效果
 
-- 安装版冷启动：通常 **1–4 秒**（取决于杀软/磁盘）。
 - portable 冷启动：解压 200MB + 扫描，通常 **5–40 秒**，与代码优化基本无关。

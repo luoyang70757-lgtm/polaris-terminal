@@ -22,7 +22,7 @@
 - **旧 `.polaris` 加密备份在 v1.0.5 里无法再导入**。如果手里还有这种备份：先用旧版（≤ v1.0.4）导入，再用 v1.0.5 导出成 `.xlsx` 留档
 - 旧 CSV / Xshell / iTerm2 数据：按导入模板（`名称,主机,端口,用户名,密码,分组`）整理成 `.xlsx` 即可；`~/.ssh/config` 继续用一键导入
 - 便携版：下载 `Polaris.Portable.1.0.5.exe` 直接运行；未签名包首次运行可能被 SmartScreen 提示，选「更多信息 → 仍要运行」
-- 数据目录不变（默认 `%USERPROFILE%\.jms-terminal`），升级不会动会话、密码与已保存的堡垒机配置
+- 数据目录不变（Windows 便携版默认在 exe 同级 `.Polaris/`，该目录不可写时回退 `%USERPROFILE%\.jms-terminal`），升级不会动会话、密码与已保存的堡垒机配置
 
 ## 回归
 

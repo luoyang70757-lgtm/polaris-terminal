@@ -1,6 +1,20 @@
 # 更新日志
 
-## v1.0.3（未发布）
+## v1.0.6（2026-12-09）
+
+**导出会话必须单独设置密码，Excel 用该密码加密** —— 导出前弹「设置导出密码」（至少 8 位、两次确认），主进程在内存里生成 `.xlsx` 后用标准 ECMA-376 Agile Encryption 整体加密，只把加密字节写盘，不落明文临时文件；导入加密文件时输入同一密码，密码错不关弹窗。密码与 App 解锁密码无关，不写 localStorage/日志/命令行。附带 v1.0.5 后的两项改动：一个会话多套登录账号；后台一次性连接沿用主会话的主机指纹口径。详见 [`docs/release-v1.0.6.md`](docs/release-v1.0.6.md)。
+
+回归：`verify-sessions-xlsx.js` 79/79、`verify-export-encrypt.js` 36/36（e2e）、`node run-verify.js --pure` 16/16 脚本 515 断言。
+
+## v1.0.5（2026-12-08）
+
+**导入/导出收敛成 Excel `.xlsx` 一种格式** —— 导出直接生成「会话列表 + 说明」两张表（含明文密码提醒）；导入只认 `.xlsx`，自动识别表头，保留覆盖更新/重名去重；删除旧 `.polaris` 加密备份、Xshell/iTerm2/CSV/手动粘贴等入口。`~/.ssh/config` 一键导入仍是独立功能（含 ProxyJump 解析）。旧 `.polaris` 备份请先用 ≤ v1.0.4 导入再导出为 `.xlsx`。详见 [`docs/release-v1.0.5.md`](docs/release-v1.0.5.md)。
+
+## v1.0.4（2026-12-05）
+
+**默认外观对齐 cube-shell + 根治 macOS 15 本地网络拦截** —— 默认主题换成 Tango，终端/界面字体按平台裁剪；macOS 打包自动 ad-hoc 签名，修复未签名 app 连内网报 `EHOSTUNREACH`。同时包含此前未发布的 v1.0.2/v1.0.3 修复（堡垒机 WinSCP 起始目录/复合用户名/H3C OTP、su 密码自动填充熔断）。详见 [`docs/release-v1.0.4.md`](docs/release-v1.0.4.md)。
+
+## v1.0.3（随 v1.0.4 发布）
 
 **修「自动填充把密码发给不该发的提示 / 失败还一直重发」（现场日志 long_text_2151C624）** —— 四个问题：
 

@@ -30,6 +30,9 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      # tag 发布前也跑一遍纯 Node 断言(数百条,秒级):避免测试红着照样把包发出去。
+      - name: Run pure-node assertions
+        run: node run-verify.js --pure
       - name: Build Windows packages
         # 发布统一交给下面的 release job（softprops/action-gh-release + GITHUB_TOKEN）。
         # 必须显式 --publish never：electron-builder 26 在 tag 构建时会尝试隐式发布，

@@ -30,6 +30,6 @@
 ## 升级说明
 
 - 便携版：下载 `Polaris.Portable.1.0.4.exe` 直接运行；未签名包首次运行可能被 SmartScreen 提示，选「更多信息 → 仍要运行」
-- 数据目录不变（默认 `%USERPROFILE%\.jms-terminal`），版本升级不会动会话、密码与已保存的堡垒机配置
+- 数据目录不变（Windows 便携版默认在 exe 同级 `.Polaris/`，该目录不可写时回退 `%USERPROFILE%\.jms-terminal`），版本升级不会动会话、密码与已保存的堡垒机配置
 
 回归（本次开发机，macOS）：`node run-verify.js --pure` 14/14 脚本、371 断言；Windows 版由 GitHub Actions 在 `windows-latest` 上原生编译。
