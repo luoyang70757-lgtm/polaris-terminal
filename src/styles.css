@@ -1751,6 +1751,7 @@ input[type="checkbox"] {
   padding: 8px; border: 1px solid var(--border); border-radius: 6px;
 }
 .acct-row > input.acct-label { grid-column: 1 / span 2; padding-right: 28px; }
+.acct-row > .acct-su-row { grid-column: 1 / span 2; }
 .acct-row .pwd-row { gap: 4px; }
 .acct-row .pwd-eye { font-size: var(--fs-md); padding: 4px 6px; }
 .acct-row .acct-remove {
@@ -1774,6 +1775,7 @@ input[type="checkbox"] {
 .acct-pick-item .acct-pick-user { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .acct-pick-item .acct-pick-label { font-size: var(--fs-sm); color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .acct-pick-remember { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: var(--fs-sm); color: var(--text-dim); }
+.acct-pick-note { margin-top: 10px; line-height: 1.5; }
 
 /* ---------- ANSI 16 色编辑器 ---------- */
 .ansi-editor { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 6px; }

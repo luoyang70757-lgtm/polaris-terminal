@@ -317,6 +317,11 @@ const els = {
   acctPickRemember: $('acct-pick-remember'),
   acctPickCancel: $('acct-pick-cancel'),
   acctPickOk: $('acct-pick-ok'),
+  suPickModal: $('su-pick-modal'),
+  suPickTarget: $('su-pick-target'),
+  suPickList: $('su-pick-list'),
+  suPickCancel: $('su-pick-cancel'),
+  suPickOk: $('su-pick-ok'),
   fJumpHost: $('f-jump-host'),
   fJumpPort: $('f-jump-port'),
   fJumpUsername: $('f-jump-username'),
@@ -3452,6 +3457,13 @@ function showTabMenu(e, sessionId) {
   if (t.session && normalizeAccounts(t.session.accounts).length) {
     items.push({ label: '👤 以其他账号重连…', action: () => switchAccountReconnect(sessionId) });
   }
+  // 已连接的 SSH 会话:su 到 root / 到已保存的另一个账号(不重连,保留当前终端现场)
+  if (t.status === 'connected' && t.session && (t.session.protocol || 'ssh') !== 'telnet') {
+    items.push({ label: '🔐 切换 root（su - root）', action: () => switchToRoot(sessionId) });
+    if (normalizeAccounts(t.session.accounts).length) {
+      items.push({ label: '👤 切换账号（su）…', action: () => switchAccountViaSu(sessionId) });
+    }
+  }
   // 用本机 WinSCP 打开这个会话的 SFTP(没装 WinSCP / telnet 时点了给提示)
   if (state.winScp.installed && t.session && (t.session.protocol || 'ssh') !== 'telnet') {
     items.push({ label: '🪟 用 WinSCP 打开 SFTP', action: () => openSftpEntry(sessionId) });
@@ -3795,6 +3807,8 @@ function normalizeAccounts(list) {
       label: String(a.label == null ? '' : a.label).trim(),
       username,
       password: String(a.password == null ? '' : a.password),
+      // su 到该账号时用的密码(可留空=用上面的登录密码)。单独存:登录密码≠su 密码很常见。
+      suPassword: String(a.suPassword != null ? a.suPassword : (a.su_password == null ? '' : a.su_password)),
       privateKey: String(a.privateKey || a.private_key || '').trim(),
       passphrase: String(a.passphrase == null ? '' : a.passphrase),
     });
@@ -3834,6 +3848,74 @@ function applyAccountToSession(session, account) {
   if (account.privateKey) s.private_key = account.privateKey;
   if (account.passphrase != null && account.passphrase !== '') s.passphrase = account.passphrase;
   return s;
+}
+// su 切换目标:root 永远可切 + 保存过的其他账号。root 优先用会话级 su_password，
+// 再退到名为 root 的账号的 suPassword/登录密码；其他账号优先账号自己的 suPassword。
+// 纯逻辑(verify-session-accounts.js 会 eval)。
+function suTargetOptions(session, defaultCreds, activeAccountId) {
+  const s = session || {};
+  const accounts = accountOptionsFor(s, defaultCreds);
+  const rootAccount = accounts.find((a) => a.username === 'root') || null;
+  const root = {
+    id: '__root__',
+    label: 'root',
+    username: 'root',
+    password: rootAccount ? String(rootAccount.password == null ? '' : rootAccount.password) : '',
+    suPassword: String(s.su_password || (rootAccount && rootAccount.suPassword) || ''),
+    isRoot: true,
+    isDefault: !!(rootAccount && rootAccount.isDefault),
+    sourceAccountId: rootAccount ? rootAccount.id : '',
+    isCurrent: rootAccount ? rootAccount.id === activeAccountId : false,
+  };
+  const others = accounts
+    .filter((a) => a.username !== 'root')
+    .map((a) => ({
+      ...a,
+      isRoot: false,
+      isCurrent: a.id === activeAccountId,
+      sourceAccountId: a.id,
+      suPassword: String(a.suPassword || ''),
+    }));
+  return [root, ...others];
+}
+function suTargetPassword(target) {
+  if (!target) return '';
+  return String(target.suPassword || target.password || '');
+}
+// 动态拼 `su - <user>`：用户名来自数据库/用户输入，必须校验+引号，禁止命令注入。
+// 普通用户名原样；含空格/特殊字符用单引号包裹；换行/首字符 - 直接拒绝。
+function suCommandFor(username) {
+  const u = String(username == null ? '' : username).trim();
+  if (!u || u.startsWith('-') || /[\x00-\x1f\x7f]/.test(u)) return '';
+  if (/^[A-Za-z0-9._-]+$/.test(u)) return `su - ${u}`;
+  return `su - '${u.replace(/'/g, "'\\''")}'`;
+}
+// 从刚敲的 su 命令行推断目标用户（只用来选“用哪份密码”，不用来执行）。
+function parseSuTargetName(cmd) {
+  const s = String(cmd == null ? '' : cmd).trim();
+  if (!s) return '';
+  const m = s.match(/^\s*(?:sudo\s+(?:-\S+\s+|\S+\s+){0,3})?(?:\S*\/)?su(?:\s+([\s\S]*))?$/);
+  if (!m) return '';
+  const rawArgs = (m[1] || '').trim();
+  if (!rawArgs) return 'root';
+  const tokens = [];
+  const re = /(?:'([^']*)'|"([^"]*)"|([^\s]+))/g;
+  let t;
+  while ((t = re.exec(rawArgs))) tokens.push(t[1] != null ? t[1] : (t[2] != null ? t[2] : t[3]));
+  const takesArg = new Set(['-c', '--command', '-s', '--shell', '-g', '--group', '-G', '--supp-group', '-w', '--whitelist-environment', '-u', '--user']);
+  let target = '';
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === '--') continue;
+    if (tok.startsWith('-') && tok !== '-') {
+      const name = tok.includes('=') ? tok.split('=')[0] : tok;
+      if (!tok.includes('=') && takesArg.has(name)) i++;
+      continue;
+    }
+    if (tok === '-') continue;
+    if (!target) target = tok;
+  }
+  return target || 'root';
 }
 // ===== SESSION-ACCOUNTS:END =====
 
@@ -3881,6 +3963,24 @@ function makeAccountRow(acc) {
   eye.addEventListener('click', () => togglePwdEye(pw.id, eye.id));
   pwdWrap.appendChild(pw);
   pwdWrap.appendChild(eye);
+  // su 到该账号时用的密码(可留空=上面的登录密码;单独存,避免把登录密码当 su 密码发出去)
+  const suWrap = document.createElement('div');
+  suWrap.className = 'pwd-row acct-su-row';
+  const su = document.createElement('input');
+  su.type = 'password';
+  su.className = 'acct-su-password';
+  su.placeholder = 'su 密码(留空=用上面的登录密码)';
+  su.value = a.suPassword || '';
+  su.id = `acct-su-pw-${++acctRowSeq}`;
+  const suEye = document.createElement('button');
+  suEye.type = 'button';
+  suEye.className = 'btn-mini pwd-eye';
+  suEye.textContent = '👁';
+  suEye.title = '显示/隐藏 su 密码';
+  suEye.id = `acct-su-eye-${acctRowSeq}`;
+  suEye.addEventListener('click', () => togglePwdEye(su.id, suEye.id));
+  suWrap.appendChild(su);
+  suWrap.appendChild(suEye);
   const rm = document.createElement('button');
   rm.type = 'button';
   rm.className = 'acct-remove';
@@ -3891,6 +3991,7 @@ function makeAccountRow(acc) {
   row.appendChild(rm);
   row.appendChild(user);
   row.appendChild(pwdWrap);
+  row.appendChild(suWrap);
   return row;
 }
 function syncAccountsEmpty() {
@@ -3916,6 +4017,7 @@ function collectAccountRows() {
     label: (row.querySelector('.acct-label') || {}).value || '',
     username: (row.querySelector('.acct-username') || {}).value || '',
     password: (row.querySelector('.acct-pw input.acct-password') || row.querySelector('.acct-password') || {}).value || '',
+    suPassword: (row.querySelector('.acct-su-password') || {}).value || '',
   })));
 }
 
@@ -3978,6 +4080,71 @@ function pickLoginAccount(session, options, rememberedId) {
     els.acctPickModal.onkeydown = (e) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(null); }
       else if (e.key === 'Enter') { e.preventDefault(); els.acctPickOk.onclick(); }
+    };
+  });
+}
+
+// 选择 su 目标(当前标签已连接;root 永远在,另加保存过的账号)
+let suPickCancel = null;
+function pickSuTarget(tab, options) {
+  return new Promise((resolve) => {
+    if (suPickCancel) { const prev = suPickCancel; suPickCancel = null; prev(null); }
+    const done = (val) => {
+      suPickCancel = null;
+      els.suPickModal.classList.add('hidden');
+      resolve(val);
+    };
+    suPickCancel = done;
+    const s = tab.session || {};
+    els.suPickTarget.textContent = `${s.name || '会话'} · ${s.username || '(未知)'}@${s.host || ''}:${s.port || 22}`;
+    els.suPickList.innerHTML = '';
+    // 「切换账号」默认选另一个已保存账号(不是 root,也不是当前登录账号);
+    // 只有 root 可切时才落到 root/首项,用户仍可手动选它。
+    const selected = options.find((a) => !a.isCurrent && !a.isRoot) || options.find((a) => !a.isCurrent) || options[0];
+    for (const a of options) {
+      const item = document.createElement('label');
+      item.className = 'acct-pick-item' + (selected && a.id === selected.id ? ' selected' : '');
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = 'su-pick';
+      radio.value = a.id;
+      radio.checked = !!(selected && a.id === selected.id);
+      const main = document.createElement('div');
+      main.className = 'acct-pick-main';
+      const u = document.createElement('div');
+      u.className = 'acct-pick-user';
+      u.textContent = `${a.username}${a.isRoot ? ' · root' : ''}${a.isDefault && !a.isRoot ? ' · 默认账号' : ''}${a.isCurrent ? ' · 当前' : ''}`;
+      main.appendChild(u);
+      const bits = [];
+      if (a.label && a.label !== a.username) bits.push(a.label);
+      if (a.isRoot) bits.push(String(s.su_password || '').trim() ? '已保存 root 密码' : (a.password ? '用 root 账号的登录密码' : '切换时输入密码'));
+      else bits.push(a.suPassword ? '已保存 su 密码' : (a.password ? '用该账号的登录密码' : '切换时输入密码'));
+      const l = document.createElement('div');
+      l.className = 'acct-pick-label';
+      l.textContent = bits.join(' · ');
+      main.appendChild(l);
+      item.appendChild(radio);
+      item.appendChild(main);
+      item.addEventListener('click', () => {
+        for (const x of els.suPickList.querySelectorAll('.acct-pick-item')) x.classList.remove('selected');
+        item.classList.add('selected');
+      });
+      els.suPickList.appendChild(item);
+    }
+    els.suPickModal.classList.remove('hidden');
+    try {
+      const first = els.suPickList.querySelector('input[type=radio]:checked') || els.suPickList.querySelector('input[type=radio]');
+      if (first) first.focus();
+    } catch { /* ignore */ }
+    els.suPickOk.onclick = () => {
+      const hit = els.suPickList.querySelector('input[type=radio]:checked');
+      const chosen = options.find((a) => a.id === (hit && hit.value)) || options[0] || null;
+      done(chosen);
+    };
+    els.suPickCancel.onclick = () => done(null);
+    els.suPickModal.onkeydown = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(null); }
+      else if (e.key === 'Enter') { e.preventDefault(); els.suPickOk.onclick(); }
     };
   });
 }
@@ -9646,6 +9813,11 @@ async function connectToServer(session, opts) {
     suArmedByMenu: false,   // root 密码是否是右键「🔐 切换 root」武装的(区别于手敲 su)
     suFails: 0,             // root 密码被服务端拒了几次(到 SU_MAX_FAILS 就只允许手动输入)
     suAutoBlocked: false,   // root 密码自动发送已熔断
+    suLastUser: 'root',     // 最近一次 su 的目标用户(失败计数按用户归属,不能都算到 root 头上)
+    suAutoUser: 'root',     // 最近一次武装 suAutoPw 的目标用户
+    suFailsByUser: {},      // 每个用户的 su 密码失败计数(防 A 账号被拒却把 B 账号一起熔断)
+    suAutoBlockedByUser: {},// 每个用户的 su 自动发送熔断标记
+    suPwCache: {},          // 本次运行手输/记住的 su 密码(不落盘;落盘走 su_password/accounts.suPassword)
     promptText: '',         // 学习到的 shell 提示符(用于从缓冲区还原被历史回显的命令)
     searchAddon,            // 终端内搜索插件
     cmdComp: { visible: false, candidates: [], selected: 0 }, // 命令补全状态
@@ -9758,6 +9930,8 @@ function connectInto(tab, session, isReconnect) {
   tab.autoPwSent = false;
   tab.autoPwBuf = '';
   tab.suPendingTimer = null;
+  tab.suLastUser = 'root';
+  tab.suAutoUser = 'root';
   tab.lastCmd = '';
   if (tab.encSettleTimer) { clearTimeout(tab.encSettleTimer); tab.encSettleTimer = null; } // 重连:清掉上一轮的延迟释放
   tab.encoding = session.encoding || 'utf8'; // 终端编码(GBK 时主进程会转码)
@@ -10885,104 +11059,142 @@ els.promptPaste.addEventListener('click', () => {
   } catch { /* ignore */ }
 });
 
-// 🔐 切换 root(su - root)+ 密码粘贴/自动切换。
-// - 会话已保存 root 密码(su_password) → 直接发送 su - root,检测到 Password: 后自动发 root 密码,不弹框。
-// - 未保存 → 弹密码框,粘贴/输入;勾选"记住"则回写保存到本会话,下次一键自动切换。
-//  送达期间抑制 autoFillPassword —— 否则它会把"登录密码"错发给 su 的 Password: 提示,导致切换失败。
-function switchToRoot(sessionId) {
+// su 切换账号(含 root):命令面板 / 右键菜单 / 手敲 su 共用同一套密码应答。
+// 硬约束(su 语义):
+//  - root 只发 su_password(或名为 root 的账号自己的密码),绝不发当前登录密码;
+//  - 其他账号只发该账号保存的密码(账号自己的 suPassword > 登录密码 > 本次输入);
+//  - 任何密码被拒到 SU_MAX_FAILS 都按 **用户** 熔断,只允许手动输入(防 pam_faillock 锁号);
+//  - 送达期间 suPending 抑制 autoFillPassword,否则登录密码会被错发给 su 的 Password: 提示。
+function connectedTabForSu(sessionId, action) {
   let tab = sessionId ? state.tabs.get(sessionId) : (state.activeSessionId ? state.tabs.get(state.activeSessionId) : null);
   if (!tab) tab = [...state.tabs.values()].find((td) => td.status === 'connected');
-  if (!tab) { setStatus('没有已连接的会话,无法切换 root', 'var(--red)'); return; }
-  if (tab.status !== 'connected') { setStatus('当前会话未连接,无法切换 root', 'var(--red)'); return; }
-  if ((tab.session.protocol || 'ssh') === 'telnet') { setStatus('Telnet 会话不支持 su 切换', 'var(--red)'); return; }
-  const targetId = tab.sessionId;
-  const savedPw = tab.session && tab.session.su_password ? tab.session.su_password : '';
-  tab.suPending = true; // 抑制 autoFillPassword:su 要的是 root 密码,不是登录密码
-  tab.suArmedByMenu = true; // 标记"root 密码是菜单武装的",手敲 su 的场合为 false
-  tab.lastCmd = 'su - root'; // 让 AUTOFILL 一眼认出这是 su 语境
-  tab.autoPwSent = false;   // 重新武装登录密码检测(否则这次 su 提示后即使失败也不会再看提示)
-  sendOneShotCommand(tab, 'su - root'); // 先 Ctrl+U/Ctrl+K 清掉远端当前行,再发命令
-  // suPending 是"即将来一个 su 密码提示"的临时标记。su 没装上/被别名改掉/提示被吞时它永远等不到提示,
-  // 会永久抑制 autoFillPassword(表现为之后所有 Password: 都不再自动填)。给它一个兜超时。
+  if (!tab) { setStatus(`没有已连接的会话,无法${action}`, 'var(--red)'); return null; }
+  if (tab.status !== 'connected') { setStatus(`当前会话未连接,无法${action}`, 'var(--red)'); return null; }
+  if ((tab.session.protocol || 'ssh') === 'telnet') { setStatus('Telnet 会话不支持 su 切换', 'var(--red)'); return null; }
+  return tab;
+}
+function suTargetsForTab(tab) {
+  return suTargetOptions(tab.session || {}, tab.defaultCreds, tab.activeAccountId);
+}
+function startSuPendingTimeout(tab) {
   if (tab.suPendingTimer) clearTimeout(tab.suPendingTimer);
   tab.suPendingTimer = setTimeout(() => {
     tab.suPendingTimer = null;
     if (!tab.suPending) return;
     tab.suPending = false;
     tab.suArmedByMenu = false;
-    dlog('SUAUTO', `${targetId} 5s 内没等到 su 的密码提示 → 已解除抑制`);
+    dlog('SUAUTO', `${tab.sessionId} 5s 内没等到 su 的密码提示 → 已解除抑制`);
   }, 5000);
-  // 保存的 root 密码已经被服务端拒过多次(现场:30 秒内点了 6 次「切换 root」= 6 连发错密码),
-  // 再自动发就是 pam_faillock 锁号 → 改成弹框让用户手输这一次(密码可能改了/本来存错了)。
-  if (savedPw && tab.suAutoBlocked) {
-    tab.suAutoPw = null;
-    setStatus('root 密码之前被拒绝过,不再自动发送;请手动输入', 'var(--orange)');
-    showPrompt({
-      title: '切换 root（su - root）',
-      label: 'root 密码（上次保存的密码被服务端拒绝,请重新输入）',
-      password: true,
-      rememberLabel: '记住到本会话（下次一键自动切换）',
-      onOk: (pw, remember) => {
-        tab.suPending = false;
-        tab.suArmedByMenu = false;
-        if (tab.suPendingTimer) { clearTimeout(tab.suPendingTimer); tab.suPendingTimer = null; }
-        if (pw) window.api.sshWrite(targetId, pw + '\r', { noLog: true });
-        if (remember && pw) {
-          tab.suFails = 0;       // 用户重新确认过密码 → 允许下一轮自动切换
-          tab.suAutoBlocked = false;
-          saveSuPassword(tab.session, pw, tab);
-        }
-      },
-      onCancel: () => {
-        tab.suPending = false;
-        tab.suArmedByMenu = false;
-        if (tab.suPendingTimer) { clearTimeout(tab.suPendingTimer); tab.suPendingTimer = null; }
-        window.api.sshWrite(targetId, '\x03');
-        setStatus('已取消切换 root', 'var(--text-dim)');
-      },
-    });
-    return;
-  }
-  if (savedPw) {
-    // 已保存 root 密码:交给负责检测 Password: 的回收逻辑自动发送,不再弹框打断
-    tab.suAutoPw = savedPw;
-    tab.suAutoPassSent = false;
-    tab.suAutoBuf = '';
-    setStatus('已发送 su - root(将自动使用已保存的 root 密码)', 'var(--accent)');
-    return;
-  }
-  setStatus('已发送 su - root,请输入 root 密码', 'var(--accent)');
+}
+function promptSuPassword(tab, target, cmd, note) {
+  const targetId = tab.sessionId;
+  const username = target.username;
+  const isRoot = !!target.isRoot;
+  setStatus(`已发送 ${cmd},请输入 ${username} 的密码`, 'var(--accent)');
   showPrompt({
-    title: '切换 root（su - root）',
-    label: 'root 密码（可直接 Ctrl/Cmd+V 粘贴,或点「📋 粘贴」）',
+    title: isRoot ? '切换 root（su - root）' : `切换账号（su - ${username}）`,
+    label: `${username} 密码${note ? `（${note}）` : ''}（可直接 Ctrl/Cmd+V 粘贴,或点「📋 粘贴」）`,
     password: true,
-    rememberLabel: '记住到本会话（下次一键自动切换）',
+    rememberLabel: isRoot ? '记住到本会话（下次一键自动切换）' : '记住到本会话（下次切换自动使用）',
     onOk: (pw, remember) => {
       tab.suPending = false;
       tab.suArmedByMenu = false;
       if (tab.suPendingTimer) { clearTimeout(tab.suPendingTimer); tab.suPendingTimer = null; }
       if (pw) window.api.sshWrite(targetId, pw + '\r', { noLog: true }); // 密码不进会话日志/录制
-      if (remember && pw) {
-        tab.suFails = 0; // 用户重新确认过 root 密码 → 允许下一轮自动切换
-        tab.suAutoBlocked = false;
-        saveSuPassword(tab.session, pw, tab); // 勾选“记住”→ 保存到会话(加密入库)
-      }
+      if (remember && pw) rememberSuPassword(tab, target, pw);
     },
     onCancel: () => {
       tab.suPending = false;
       tab.suArmedByMenu = false;
       if (tab.suPendingTimer) { clearTimeout(tab.suPendingTimer); tab.suPendingTimer = null; }
-      window.api.sshWrite(targetId, '\x03'); // 用户取消 → Ctrl+C 中止 su,不留密码提示卡在终端
-      setStatus('已取消切换 root', 'var(--text-dim)');
+      window.api.sshWrite(targetId, '\x03'); // 取消 → Ctrl+C 中止 su,不留密码提示卡在终端
+      setStatus(`已取消切换 ${username}`, 'var(--text-dim)');
     },
   });
 }
-
-// 把 root 密码保存到会话(勾选"记住"后调用):用会话现有配置构造完整 payload 走 updateSession,
-// 主进程会像登录密码一样加密(su_password)入库;成功后同步内存,之后 switchToRoot 直接走自动通道。
+function switchToUser(sessionId, target) {
+  const tab = connectedTabForSu(sessionId, '切换账号');
+  if (!tab || !target) return;
+  const username = String(target.username || '').trim();
+  const cmd = suCommandFor(username);
+  if (!cmd) { setStatus(`账号名不能用于 su: ${JSON.stringify(username)}`, 'var(--red)'); return; }
+  const fails = (tab.suFailsByUser && tab.suFailsByUser[username]) || (username === 'root' ? (tab.suFails || 0) : 0);
+  const blocked = !!((tab.suAutoBlockedByUser && tab.suAutoBlockedByUser[username]) ||
+    (username === 'root' && tab.suAutoBlocked));
+  const verdict = suAutoVerdict({ blocked, fails });
+  const savedPw = suTargetPassword(target) || (tab.suPwCache && tab.suPwCache[username]) || '';
+  tab.suPending = true; // 抑制 autoFillPassword:su 要的是目标账号密码,不是当前登录密码
+  tab.suArmedByMenu = true; // 标记"密码是菜单/命令面板武装的";手敲 su 走另一条路径
+  tab.suLastUser = username;
+  tab.suTarget = target;
+  tab.lastCmd = cmd;
+  tab.autoPwSent = false; // 重新武装登录密码检测
+  tab.suAutoPw = null;
+  tab.suAutoUser = username;
+  tab.suAutoPassSent = false;
+  tab.suAutoBuf = '';
+  sendOneShotCommand(tab, cmd);
+  startSuPendingTimeout(tab);
+  if (savedPw && !verdict.send) {
+    setStatus(`${username} 的密码之前被拒绝过,不再自动发送;请手动输入`, 'var(--orange)');
+    promptSuPassword(tab, target, cmd, '上次保存的密码被服务端拒绝,请重新输入');
+    return;
+  }
+  if (savedPw) {
+    tab.suAutoPw = savedPw;
+    setStatus(`已发送 ${cmd}(将自动使用 ${username} 已保存的密码)`, 'var(--accent)');
+    return;
+  }
+  promptSuPassword(tab, target, cmd, '');
+}
+function switchToRoot(sessionId) {
+  const tab = connectedTabForSu(sessionId, '切换 root');
+  if (!tab) return;
+  switchToUser(tab.sessionId, suTargetsForTab(tab)[0]);
+}
+function switchAccountViaSu(sessionId) {
+  const tab = connectedTabForSu(sessionId, '切换账号');
+  if (!tab) return;
+  const options = suTargetsForTab(tab);
+  // 默认账号 + root 不算「其他账号」:没有第三个可切目标时别弹一个只有自己的选择框
+  if (!options.some((o) => !o.isRoot && !o.isCurrent)) {
+    setStatus('这个连接还没有保存其他账号;先在会话设置里添加账号,再用 su 切换', 'var(--orange)');
+    return;
+  }
+  pickSuTarget(tab, options).then((target) => { if (target) switchToUser(tab.sessionId, target); });
+}
+// 勾选"记住"后:root 写会话级 su_password;其他账号写自己的 suPassword(加密 accounts 列)。
+// 同时清掉该用户的失败计数(用户刚重新确认过密码,允许下一轮自动切换)。
+function rememberSuPassword(tab, target, pw) {
+  const username = target.username;
+  if (!tab.suPwCache) tab.suPwCache = {};
+  tab.suPwCache[username] = pw;
+  if (tab.suFailsByUser) delete tab.suFailsByUser[username];
+  if (tab.suAutoBlockedByUser) delete tab.suAutoBlockedByUser[username];
+  if (target.isRoot) {
+    tab.suFails = 0;
+    tab.suAutoBlocked = false;
+    saveSuPassword(tab.session, pw, tab);
+    return;
+  }
+  if (target.sourceAccountId && target.sourceAccountId !== '__default__') {
+    saveAccountSuPassword(tab, target, pw);
+  } else {
+    setStatus(`已记住 ${username} 的 su 密码(仅本次运行)`, 'var(--green)');
+  }
+}
+// 把某个账号的 su 密码保存到 sessions.accounts(主进程加密 accounts 列)。
+async function saveAccountSuPassword(tab, target, pw) {
+  const session = tab.session || {};
+  const list = normalizeAccounts(session.accounts).map((a) => a.id === target.sourceAccountId ? { ...a, suPassword: pw } : a);
+  const res = await window.api.updateSession(session.id, { accounts: list });
+  if (!res || !res.ok) { alert(`保存 ${target.username} 的 su 密码失败: ${(res && res.error) || '未知错误'}`); return; }
+  session.accounts = list;
+  setStatus(`已保存 ${target.username} 的 su 密码,下次切换将自动使用`, 'var(--green)');
+}
+// 把 root 密码保存到会话(勾选"记住"后调用):只写 su_password 一个字段,
+// session 可能带着"当前选中的账号"(tab.session 是连接用的副本),整行回写会把默认账号覆盖掉。
 async function saveSuPassword(session, pw, tab) {
-  // 只写 root 密码:session 可能带着"当前选中的账号"(tab.session 是连接用的副本),
-  // 整行回写会把默认账号的 username/password 覆盖成那个账号 → 数据层「给了才改」正好避免这个坑。
   const res = await window.api.updateSession(session.id, { suPassword: pw });
   if (!res.ok) { alert(`保存 root 密码失败: ${res.error}`); return; }
   session.su_password = pw; // 同步内存,下次切换直接用
@@ -12332,7 +12544,7 @@ function langToEncoding(lang) {
 //    root 密码错就是 6 连发 —— 同样会触发 pam_faillock 把 root 锁掉。
 const AUTO_PW_MAX_SENDS = 2; // 一次连接里最多自动发几次(1 次正常 + 1 次重试)
 const AUTO_PW_MAX_FAILS = 2; // 本标签累计认证失败几次就彻底停手
-const SU_MAX_FAILS = 2; // root 密码被拒几次就不再自动发送(手动输入不受影响)
+const SU_MAX_FAILS = 2; // 某个用户的 su 密码被拒几次就不再自动发送(按用户计数;手动输入不受影响)
 // `sudo su -`、`sudo -u root /bin/su -` 都算 su 语境(取 sudo 后最多 3 个词/选项作前缀);
 // `sudo -i` / `sudo apt update` 不算 —— 那些提示要的是**当前用户的密码**(登录密码),不是 root 密码。
 const SU_PROMPT_RE = /^\s*(?:sudo\s+(?:-\S+\s+|\S+\s+){0,3})?(?:\S*\/)?su(?:\s|$)/;
@@ -12370,14 +12582,14 @@ function suAutoVerdict(st) {
 }
 // 跳过自动填充时给用户一句人话(不同原因说法不同,别让用户以为又是个哑 bug)
 function autoFillSkipHint(reason) {
-  if (reason === 'su') return '这是 su 的 Password: 提示,要的是 root 密码(不会自动发送登录密码);右键「🔐 切换 root」可一键切换';
+  if (reason === 'su') return '这是 su 的 Password: 提示,要的是目标账号的密码(不会自动发送当前登录密码);命令面板「切换账号/root」可一键切换';
   if (reason === 'blocked') return '密码刚被服务端拒绝,已停止自动填充(避免反复失败把账号锁掉);确认密码后请手动输入';
   if (reason === 'capped') return `自动填充已发 ${AUTO_PW_MAX_SENDS} 次仍失败 → 已停止,请确认会话密码后手输`;
   return '';
 }
-// root 密码被拒后的说明(su 专用)
+// su 密码被拒后的说明(按用户熔断)
 function suSkipHint(reason) {
-  if (reason === 'blocked') return 'root 密码连续被拒 → 已停止自动发送(防止账号被 pam_faillock 锁);请手动输入正确密码';
+  if (reason === 'blocked') return 'su 密码连续被拒 → 已停止自动发送(防止账号被 pam_faillock 锁);请手动输入正确密码';
   return '';
 }
 // ===== AUTO-PASSWORD-GUARD:END =====
@@ -12456,10 +12668,21 @@ window.api.onSshData((sessionId, data) => {
   // ---- 切换 root(su):已保存 root 密码时,检测到 Password: 自动发送 root 密码 ----
   // 与上面 autoFillPassword 独立:savedPw 触发“不弹框”的自动切换,密码是 su_password(不是登录密码)。
   // 手打 `su - root`(没走右键菜单)也走这条路:会话里存了 su_password 就用它,绝不发登录密码。
-  if (!t.suAutoPw && !t.suPending && !t.suAutoPassSent && t.session && t.session.su_password &&
+  if (!t.suAutoPw && !t.suPending && !t.suAutoPassSent && t.session &&
       promptOwnerIsSu(t.lastCmd)) {
-    t.suAutoPw = t.session.su_password;
-    t.suAutoBuf = '';
+    // 手打 su:按目标用户名找“该用户的”密码(root → su_password/root 账号;其他账号 → 自己的 suPassword),
+    // 找不到就只记目标用户、等用户自己输入,绝不回退到当前登录密码。
+    const typedUser = parseSuTargetName(t.lastCmd) || 'root';
+    const typedTarget = suTargetsForTab(t).find((a) => a.username === typedUser) || null;
+    const typedPw = (typedTarget && suTargetPassword(typedTarget)) ||
+      (t.suPwCache && t.suPwCache[typedUser]) || '';
+    t.suLastUser = typedUser;
+    t.suTarget = typedTarget;
+    if (typedPw) {
+      t.suAutoPw = typedPw;
+      t.suAutoUser = typedUser;
+      t.suAutoBuf = '';
+    }
   }
   if (t.suAutoPw && !t.suAutoPassSent) {
     const raw = decodePromptChunk();
@@ -12475,18 +12698,21 @@ window.api.onSshData((sessionId, data) => {
         const pw = t.suAutoPw;
         t.suAutoPw = null; // 本次已消费,避免重复发送
         t.suArmedByMenu = false;
-        const suVerdict = suAutoVerdict({ blocked: t.suAutoBlocked, fails: t.suFails });
+        const suUser = t.suLastUser || t.suAutoUser || 'root';
+        const fails = (t.suFailsByUser && t.suFailsByUser[suUser]) || (suUser === 'root' ? (t.suFails || 0) : 0);
+        const blocked = !!((t.suAutoBlockedByUser && t.suAutoBlockedByUser[suUser]) || (suUser === 'root' && t.suAutoBlocked));
+        const suVerdict = suAutoVerdict({ blocked, fails });
         // 只在确实是 su 语境(菜单点选 / 刚敲过 su)时发送 —
-        // 否则 suAutoPw 会被后面一个 sudo/passwd 提示误用(root 密码发给别的程序更难排查)。
+        // 否则 suAutoPw 会被后面一个 sudo/passwd 提示误用(把 su 密码发给别的程序更难排查)。
         if (pw && suCtx && suVerdict.send) {
-          dlog('SUAUTO', `${sessionId} 检测到 su 的密码提示,自动发送已保存的 root 密码(长度 ${pw.length},不记明文)`);
+          dlog('SUAUTO', `${sessionId} 检测到 su 的密码提示,自动发送 ${suUser} 已保存的 su 密码(长度 ${pw.length},不记明文)`);
           window.api.sshWrite(sessionId, pw + '\r', { noLog: true });
         } else if (pw && suCtx) {
-          dlog('SUAUTO', `${sessionId} 跳过自动切换(${suVerdict.reason}):root 密码已被拒过`);
+          dlog('SUAUTO', `${sessionId} 跳过自动切换(${suVerdict.reason}):${suUser} 的 su 密码已被拒过`);
           const hint = suSkipHint(suVerdict.reason);
           if (hint) setStatus(hint, 'var(--red)');
         } else {
-          dlog('SUAUTO', `${sessionId} 非 su 语境,丢弃已武装的 root 密码(防止误发给 sudo/passwd)`);
+          dlog('SUAUTO', `${sessionId} 非 su 语境,丢弃已武装的 su 密码(防止误发给 sudo/passwd)`);
         }
       }
     }
@@ -12505,16 +12731,25 @@ window.api.onSshData((sessionId, data) => {
     t.atPasswordPrompt = /(?:^|[^\w])(?:[Pp]assword|[Pp]asswd|[Pp]assphrase)\s*(?:for\s+\S+)?\s*[:：]\s*$/.test(t.outTail);
     // 服务端明确拒绝过密码(authentication failure / sorry, try again …)→ 计数,到顶就熔断。
     // 现场日志里同一台机连发 5 次错密码,再刷下去就是 pam_faillock 锁号(锁 15 分钟,还得等)。
-    // su 的失败单独扣 root 密码的计数(su: Authentication failure),不影响登录密码的自动填充。
+    // su 的失败按目标账号扣分(suFailsByUser;root 双写旧 suFails),不影响登录密码的自动填充。
     const failScope = authFailScope(plain);
     if (failScope === 'su') {
-      t.suFails = (t.suFails || 0) + 1;
-      dlog('SUAUTO', `${sessionId} root 密码被拒(${t.suFails}/${SU_MAX_FAILS})`);
-      if (t.suFails >= SU_MAX_FAILS && !t.suAutoBlocked) {
-        t.suAutoBlocked = true;
+      const suUser = t.suLastUser || t.suAutoUser || 'root';
+      t.suFailsByUser = t.suFailsByUser || {};
+      // 兼容旧字段:root 的计数还可能在 t.suFails 里(老标签状态/旧断言),取两者较大值继续累加;
+      // 非 root 只看自己的计数,绝不因为 root 被拒就把别人一起熔断。
+      const prior = (t.suFailsByUser[suUser] || 0) || (suUser === 'root' ? (t.suFails || 0) : 0);
+      const fails = prior + 1;
+      t.suFailsByUser[suUser] = fails;
+      if (suUser === 'root') t.suFails = fails; // root 双写旧字段,兼容旧口径
+      dlog('SUAUTO', `${sessionId} ${suUser} 的 su 密码被拒(${fails}/${SU_MAX_FAILS})`);
+      if (fails >= SU_MAX_FAILS || (suUser === 'root' && t.suFails >= SU_MAX_FAILS)) {
+        t.suAutoBlockedByUser = t.suAutoBlockedByUser || {};
+        t.suAutoBlockedByUser[suUser] = true;
+        if (suUser === 'root') t.suAutoBlocked = true;
         t.suAutoPw = null;
         t.suPending = false;
-        setStatus('root 密码连续被拒 → 已停止自动切换(避免账号被锁);请手动输入正确密码', 'var(--red)');
+        setStatus(`${suUser} 的 su 密码连续被拒 → 已停止自动切换(避免账号被锁);请手动输入正确密码`, 'var(--red)');
       }
     } else if (failScope === 'other' && !t.autoPwBlocked) {
       t.autoPwFails = (t.autoPwFails || 0) + 1;
@@ -12573,6 +12808,7 @@ window.api.onSshStatus((sessionId, status) => {
     t.reconnectClearTimer = setTimeout(() => { t.reconnectAttempts = 0; }, 15000);
     t.autoPwBuf = ''; t.autoPwSent = false; // 重置自动填充密码状态,迎接新会话的提示
     t.suAutoPw = null; t.suAutoPassSent = false; t.suAutoBuf = ''; t.suPending = false; // 重置切换 root 的自动密码状态
+    t.suLastUser = 'root'; t.suAutoUser = 'root'; // 重连后第一次 su 默认按 root 归属
     if (t.reconnectTimer) { clearTimeout(t.reconnectTimer); t.reconnectTimer = null; }
     if (dot) dot.title = '已连接';
     setStatus(`已连接: ${t.title}`, 'var(--green)');
@@ -12698,6 +12934,7 @@ const COMMANDS = [
   { name: '关于 Polaris', hint: 'ℹ️', run: () => openAbout() },
   { name: '新建会话', hint: '⌘N', run: () => openSessionModal(null) },
   { name: '快捷连接', hint: '', run: () => toggleQuickConnect() },
+  { name: '切换账号（su）…', hint: '👤', run: () => switchAccountViaSu(state.activeSessionId) },
   { name: '切换 root（su - root）', hint: '', run: () => switchToRoot(state.activeSessionId) },
   { name: '新建分组', hint: '', run: () => newGroup() },
   { name: '连接/断开选中会话', hint: '⌘Enter', run: () => toggleConnectDisconnect() },

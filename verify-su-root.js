@@ -5,7 +5,8 @@
  *  ② 会话连接后调用 switchToRoot → 终端收到 "Password: "(mock 打印),弹出密码框(password 类型 + 📋 粘贴按钮);
  *  ③ suPending 抑制 autoFillPassword(登录密码 admin123 ≠ root 密码 root123,不应误发);
  *  ④ 填 root123 确认 → mock 校验通过,终端显示「(su) 已切换到 root」,suPending 复位;
- *  ⑤ 再次切换后点「取消」→ 发送 Ctrl+C 中止 su(mock 显示 ^C),无新增授权。
+ *  ⑤ 再次切换后点「取消」→ 发送 Ctrl+C 中止 su(mock 显示 ^C),无新增授权;
+ *  ⑥ 多账号:切换账号选择已保存的 ops → 自动用其 suPassword(不弹框)并切到 ops。
  * 运行: node verify-su-root.js(需 9360/2244 空闲;mock su 密码默认 root123)
  */
 const { spawn } = require('child_process');
@@ -19,6 +20,7 @@ process.env.MOCK_SSH_PORT = String(SSH);
 process.env.MOCK_HTTP_PORT = String(SSH + 100);
 process.env.MOCK_SUDO_PW = 'admin123'; // 登录密码 = sudo 密码(与 root 密码不同,验证不会误发)
 process.env.MOCK_SU_PW = 'root123';     // su(root) 密码
+process.env.MOCK_SU_PW_USERS = JSON.stringify({ ops: 'ops123' }); // su(ops) 密码
 const mockLog = [];
 const origLog = console.log.bind(console);
 console.log = (...a) => { mockLog.push(a.join(' ')); origLog(...a); };
@@ -76,12 +78,13 @@ const termText = async (c, sid) => {
     const inPalette = await ev(c, `COMMANDS.some(x => (x.name||'').includes('切换 root'))`);
     if (inPalette) ok('命令面板含「切换 root(su - root)」'); else bad('命令面板缺「切换 root」');
 
-    // 建会话并连接(mock 用户 admin/admin123)
-    await ev(c, `(async()=>{ await window.api.createSession({name:'srvA', host:'127.0.0.1', port:${SSH}, username:'admin', password:'admin123', protocol:'ssh'}); await loadSessions(); state.collapsedGroups.clear(); state.settings.sessionView='list'; state.settings.verifyHostKey = false; state.settings.autoTrustHostKey = true; renderSessionList(''); return true; })()`);
+    // 建会话并连接(mock 用户 admin/admin123)。这个连接还保存了 ops 账号,
+    // 连接时用 skipAccountPicker 明确走默认账号(否则多账号选择框会等用户点击)。
+    await ev(c, `(async()=>{ await window.api.createSession({name:'srvA', host:'127.0.0.1', port:${SSH}, username:'admin', password:'admin123', protocol:'ssh', accounts:[{id:'acc-ops', username:'ops', password:'ops-login', suPassword:'ops123'}]}); await loadSessions(); state.collapsedGroups.clear(); state.settings.sessionView='list'; state.settings.verifyHostKey = false; state.settings.autoTrustHostKey = true; renderSessionList(''); return true; })()`);
     await sleep(400);
     const aJson = await ev(c, `(function(){ const s=state.sessions.find(x=>x.name==='srvA'); return s?JSON.stringify(s):'NOTFOUND'; })()`);
     if (aJson === 'NOTFOUND') throw new Error('srvA 未创建');
-    await ev(c, `connectToServer(${aJson})`);
+    await ev(c, `connectToServer(${aJson}, { skipAccountPicker: true })`);
     let sid = null;
     for (let i = 0; i < 30; i++) { sid = await ev(c, `(state.tabs.size ? [...state.tabs.keys()][0] : null)`); if (sid && await ev(c, `state.tabs.get('${sid}').status`) === 'connected') break; await sleep(300); }
     if (!sid) throw new Error('会话连接失败');
@@ -112,7 +115,7 @@ const termText = async (c, sid) => {
     const leak = mockLog.join('\n').match(/\[SU\] 密码不匹配\(收到="admin123"\)/);
     if (!leak) ok('未把登录密码误发给 su(autoFill 被正确抑制)'); else bad('登录密码被误发给了 su');
 
-    // ③ 填 root123 → 确认 → mock 校验通过
+    // ④ 填 root123 → 确认 → mock 校验通过
     await ev(c, `document.getElementById('prompt-input').value='root123'; document.getElementById('prompt-ok').click(); true`);
     let granted = null;
     for (let i = 0; i < 24; i++) { granted = mockLog.join('\n').match(/\[SU\] 密码正确/); if (granted) break; await sleep(250); }
@@ -127,7 +130,7 @@ const termText = async (c, sid) => {
     const modalClosed = await ev(c, `document.getElementById('prompt-modal').classList.contains('hidden')`);
     if (modalClosed) ok('确认后密码框已关闭'); else bad('密码框未关闭');
 
-    // ④ 再次切换后点「取消」→ Ctrl+C 中止,无新增授权
+    // ⑤ 再次切换后点「取消」→ Ctrl+C 中止,无新增授权
     const grantCntBefore = (mockLog.join('\n').match(/\[SU\] 密码正确/g) || []).length;
     await ev(c, `switchToRoot('${sid}'); true`);
     await sleep(300);
@@ -138,6 +141,31 @@ const termText = async (c, sid) => {
     if (grantCntAfter === grantCntBefore && /\^C/.test(bufAbort)) ok('取消后发送 Ctrl+C 中止 su,无新增授权'); else bad(`取消未中止:授权 ${grantCntBefore}→${grantCntAfter}`, (bufAbort.slice(-60) || ''));
     const suPending3 = await ev(c, `state.tabs.get('${sid}').suPending`);
     if (suPending3 !== true) ok('取消后 suPending 已复位'); else bad('取消后 suPending 未复位');
+
+
+    // ⑥ 多账号:从「切换账号(su)」选择已保存的 ops → 用账号自己的 suPassword 自动切换
+    await ev(c, `switchAccountViaSu('${sid}'); true`);
+    await sleep(250);
+    const pickerOpen = await ev(c, `!document.getElementById('su-pick-modal').classList.contains('hidden')`);
+    if (pickerOpen) ok('「切换账号(su)」弹出目标选择框'); else bad('su 目标选择框没有弹出');
+    const pickInfo = await ev(c, `(function(){ const r=document.querySelector('#su-pick-list input[type=radio]:checked'); const row=r?r.closest('.acct-pick-item'):null; return JSON.stringify({value:r?r.value:null,text:row?row.querySelector('.acct-pick-user').textContent:''}); })()`);
+    let pi = {};
+    try { pi = JSON.parse(pickInfo); } catch {}
+    if (pi.value === 'acc-ops' && /ops/.test(pi.text || '')) ok('默认选中已保存的非 root 账号(ops)'); else bad('默认选中的 su 目标不对', pickInfo);
+    const hasRootOpt = await ev(c, `!!document.querySelector('#su-pick-list input[value="__root__"]')`);
+    if (hasRootOpt) ok('su 选择框仍保留 root 目标'); else bad('su 选择框缺 root 目标');
+    await ev(c, `document.getElementById('su-pick-ok').click(); true`);
+    let opsGranted = null;
+    for (let i = 0; i < 24; i++) { opsGranted = mockLog.join('\n').match(/\[SU\] 密码正确\(目标=ops/); if (opsGranted) break; await sleep(250); }
+    if (opsGranted) ok('ops 的 suPassword 自动通过 mock 校验'); else bad('未检测到 ops su 授权', mockLog.slice(-3).join(' | '));
+    const opsPromptOpen = await ev(c, `!document.getElementById('prompt-modal').classList.contains('hidden')`);
+    if (!opsPromptOpen) ok('已保存 su 密码时不弹密码框(直接自动发送)'); else bad('有保存密码却仍弹密码框');
+    let bufOps = '';
+    let sawOps = false;
+    for (let i = 0; i < 15; i++) { bufOps = await termText(c, sid); if (bufOps.includes('(su) 已切换到 ops')) { sawOps = true; break; } await sleep(200); }
+    if (sawOps) ok('终端显示「已切换到 ops」'); else bad('终端未见切换到 ops 文本', (bufOps.match(/.{0,40}ops.{0,60}/s) || [bufOps.slice(-80)])[0]);
+    const opsPending = await ev(c, `state.tabs.get('${sid}').suPending`);
+    if (opsPending !== true) ok('自动发送后 suPending 已复位'); else bad('ops 自动切换后 suPending 未复位');
 
     console.log(`\n结果: ${passed} 通过, ${failed} 失败`);
   } catch (e) { console.error('\n测试异常:', e && e.message); failed++; console.log(`\n结果: ${passed} 通过, ${failed} 失败`); }

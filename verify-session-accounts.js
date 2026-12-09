@@ -33,7 +33,7 @@ if (!m) {
   process.exit(1);
 }
 const acc = new Function(`${m[1]}
-  return { normalizeAccounts, accountOptionsFor, pickAccountOption, applyAccountToSession };`)();
+  return { normalizeAccounts, accountOptionsFor, pickAccountOption, applyAccountToSession, suTargetOptions, suTargetPassword, suCommandFor, parseSuTargetName };`)();
 
 console.log('\n=== 一个连接多套登录账号 ===');
 
@@ -41,7 +41,7 @@ head('① 纯逻辑:账号清洗');
 eq(acc.normalizeAccounts(null), [], '非数组 → 空清单');
 eq(acc.normalizeAccounts([null, 'x', 123]), [], '非对象条目被丢弃');
 eq(acc.normalizeAccounts([{ id: 'a', username: ' root ', label: ' 运维 ', password: ' p@ss ' }]),
-  [{ id: 'a', label: '运维', username: 'root', password: ' p@ss ', privateKey: '', passphrase: '' }],
+  [{ id: 'a', label: '运维', username: 'root', password: ' p@ss ', suPassword: '', privateKey: '', passphrase: '' }],
   '用户名/备注 trim,密码原样(空格可能是密码的一部分)');
 eq(acc.normalizeAccounts([{ username: 'root' }, { username: '  ' }, { password: 'x' }]).length, 1, '用户名为空的账号跳过');
 eq(acc.normalizeAccounts([{ username: 'a' }, { username: 'b' }]).map((x) => x.id), ['acc1', 'acc2'], '缺 id 时按序号补(稳定)');
@@ -49,7 +49,35 @@ eq(acc.normalizeAccounts([{ id: 'dup', username: 'a' }, { id: 'dup', username: '
 eq(acc.normalizeAccounts(Array.from({ length: 25 }, (_, i) => ({ id: 'i' + i, username: 'u' + i }))).length, 20, '上限 20 个(防弹窗刷爆)');
 eq(acc.normalizeAccounts([{ id: 'k', username: 'u', private_key: '/tmp/id_rsa', passphrase: 'pp' }])[0].privateKey, '/tmp/id_rsa', '兼容 private_key(未来/导入数据)');
 
-head('② 纯逻辑:默认账号 + 选择 + 合并');
+eq(acc.normalizeAccounts([{ id: 's1', username: 'ops', suPassword: ' sp@ce ' }, { id: 's2', username: 'root', su_password: 'legacy' }]),
+  [{ id: 's1', label: '', username: 'ops', password: '', suPassword: ' sp@ce ', privateKey: '', passphrase: '' },
+   { id: 's2', label: '', username: 'root', password: '', suPassword: 'legacy', privateKey: '', passphrase: '' }],
+  'suPassword/su_password 归一(密码原样,不 trim)');
+
+head('② 纯逻辑:su 目标/密码/安全构造');
+const suSess = { username: 'manager', password: 'login-pw', su_password: 'root-saved', accounts: [
+  { id: 'a1', username: 'root', password: 'root-login' },
+  { id: 'a2', username: 'ops', password: 'ops-login', suPassword: 'ops-su' },
+] };
+const suOpts = acc.suTargetOptions(suSess, { username: 'manager', password: 'login-pw' }, '__default__');
+eq(suOpts.length, 3, 'root 永远在 + 默认账号 + 其他账号(名为 root 的账号不重复出现)');
+eq([suOpts[0].username, suOpts[0].suPassword, suOpts[0].isRoot, suOpts[0].sourceAccountId], ['root', 'root-saved', true, 'a1'], 'root 优先用会话 su_password');
+eq([suOpts[1].username, suOpts[1].sourceAccountId, suOpts[1].isCurrent], ['manager', '__default__', true], '默认账号也可 su 切回,并标记当前');
+eq([suOpts[2].username, suOpts[2].suPassword, suOpts[2].sourceAccountId, suOpts[2].isCurrent], ['ops', 'ops-su', 'a2', false], '其他账号优先自己的 suPassword');
+eq(acc.suTargetOptions({ username: 'root', password: 'rp', accounts: [] }, { username: 'root', password: 'rp' }, '__default__')[0].isCurrent, true, '当前就是 root 时标记 isCurrent');
+eq([acc.suTargetPassword({ suPassword: 's', password: 'p' }), acc.suTargetPassword({ suPassword: '', password: 'p' }), acc.suTargetPassword(null)],
+  ['s', 'p', ''], 'suTargetPassword: suPassword > 登录密码(空则空)');
+eq([acc.suCommandFor('root'), acc.suCommandFor('john.doe-1'), acc.suCommandFor('a b'), acc.suCommandFor("o'brien")],
+  ['su - root', 'su - john.doe-1', "su - 'a b'", "su - 'o'" + String.fromCharCode(92) + "''brien'"], 'suCommandFor: 普通名原样/特殊名单引号转义');
+eq([acc.suCommandFor(''), acc.suCommandFor('-root'), acc.suCommandFor('a' + String.fromCharCode(10) + 'b'), acc.suCommandFor('a' + String.fromCharCode(0) + 'b')],
+  ['', '', '', ''], 'suCommandFor: 空/前导 -/控制字符一律拒绝(防注入)');
+eq([acc.parseSuTargetName('su'), acc.parseSuTargetName('su - root'), acc.parseSuTargetName("su - 'john doe'"),
+    acc.parseSuTargetName('sudo su - ops'), acc.parseSuTargetName('/usr/bin/su --shell /bin/sh ops'),
+    acc.parseSuTargetName('sudo -u root /bin/su -')],
+  ['root', 'root', 'john doe', 'ops', 'ops', 'root'], 'parseSuTargetName: 手敲 su 的目标识别(选项/引号/路径)');
+eq([acc.parseSuTargetName('sudo -i'), acc.parseSuTargetName('echo su'), acc.parseSuTargetName('')], ['', '', ''], 'parseSuTargetName: 非 su 命令不误判');
+
+head('③ 纯逻辑:默认账号 + 选择 + 合并');
 const opts = acc.accountOptionsFor(
   { id: 7, username: 'active', password: 'activepw', accounts: [{ id: 'b', label: '备份', username: 'backup', password: 'bpw' }] },
   { username: 'default', password: 'dpw' }
@@ -101,7 +129,7 @@ function legacyStore() {
   return createStore(bytes);
 }
 
-head('③ 存储:老库迁移 + 多账号全链路');
+head('④ 存储:老库迁移 + 多账号全链路');
 try {
   const store = legacyStore();
   const legacy = store.list()[0];
@@ -166,7 +194,7 @@ try {
   bad('存储链路异常', err.message);
 }
 
-head('④ 源码接线');
+head('⑤ 源码接线');
 const ipc = fs.readFileSync(path.join(__dirname, 'lib/session-ipc.js'), 'utf8');
 const storeSrc = fs.readFileSync(path.join(__dirname, 'lib/session-store.js'), 'utf8');
 const html = fs.readFileSync(path.join(__dirname, 'src/index.html'), 'utf8');
@@ -197,6 +225,17 @@ has(html, /id="acct-pick-remember"/, '选择框有「记住这台主机的选择
 has(xlsx, /其他账号.*不会导出/, 'xlsx 说明表写明其他账号不导出');
 if (!/accounts/.test(xlsx)) ok('xlsx 导出结构不包含其他账号(只导默认账号)');
 else bad('xlsx 导出不应读取 accounts');
+
+has(html, /id="su-pick-modal"/, '`#su-pick-modal` 切换账号弹窗存在');
+has(html, /id="su-pick-list"/, '切换账号弹窗有目标列表');
+has(rendererSrc, /function pickSuTarget/, 'su 目标选择器已接线');
+has(rendererSrc, /switchAccountViaSu\(state\.activeSessionId\)/, '命令面板含「切换账号(su)」');
+has(rendererSrc, /切换账号（su）…/, '标签右键菜单含 su 切换账号');
+has(rendererSrc, /function saveAccountSuPassword/, '账号自己的 su 密码保存到 accounts(加密列)');
+has(rendererSrc, /function switchToUser\(sessionId, target\)[\s\S]*?suCommandFor\(username\)/, '切换账号统一走 switchToUser + suCommandFor(安全构造命令)');
+has(rendererSrc, /suFailsByUser/, 'su 失败计数按用户归属(不是全局扣分)');
+has(rendererSrc, /\(suUser === 'root' && t\.suFails >= SU_MAX_FAILS\)/, '旧 root 计数只熔断 root，不连坐其他账号');
+has(rendererSrc, /const typedUser = parseSuTargetName\(t\.lastCmd\)/, '手敲 su 按目标用户名选密码(不会回退到当前登录密码)');
 
 console.log(`\n=== 结果:通过 ${passed} 项断言,失败 ${failed} 项 ===`);
 process.exit(failed ? 1 : 0);

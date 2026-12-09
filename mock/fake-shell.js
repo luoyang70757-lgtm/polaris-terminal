@@ -43,7 +43,7 @@ function createFakeShell(stream, session, audit) {
     return;
   }
   const hint = OS_HINTS[session.asset.name] || DEFAULT_HINT;
-  const user = session.account;
+  let user = session.account;
   let cwd = '/'; // 与 SFTP 根目录一致
   const history = [];
   // 模拟 sudo 二次密码提示(测试「自动填充密码」用):收到正确密码才授权
@@ -51,6 +51,11 @@ function createFakeShell(stream, session, audit) {
   let sudoWait = false; // true = 正在等 sudo 密码,输入不回显
   // 模拟 su 二次密码提示(测试「切换 root(su - root)」用):收到正确 root 密码才切换
   const SU_PW = process.env.MOCK_SU_PW || 'root123';
+  // 多账号 su:按目标用户配置密码,例如 MOCK_SU_PW_USERS='{"ops":"ops123"}'。
+  // 没配到的用户回落到 MOCK_SU_PW(兼容既有的「切换 root」用例)。
+  let SU_PW_USERS = {};
+  try { SU_PW_USERS = JSON.parse(process.env.MOCK_SU_PW_USERS || '{}') || {}; } catch { SU_PW_USERS = {}; }
+  let suTarget = 'root';
   let suWait = false; // true = 正在等 su 密码,输入不回显
 
   const C = {
@@ -139,10 +144,14 @@ function createFakeShell(stream, session, audit) {
         sudoWait = true; // 转入密码等待:打印提示,不再打普通提示符
         out(C.yellow + '[sudo] password for ' + user + ': ' + C.reset);
         break;
-      case 'su':
+      case 'su': {
+        // su [- root] / su - ops:第一个非选项参数是目标用户;没给就是 root
+        const targetArg = args.find((a) => a && !a.startsWith('-')) || 'root';
+        suTarget = targetArg.replace(/^['"]|['"]$/g, '');
         suWait = true; // 转入密码等待:真实 su - root 打印 "Password: "
         out(C.yellow + 'Password: ' + C.reset);
         break;
+      }
       case 'ssh': {
         // 模拟从一个资产跳转到另一个资产(只换 hostname/OS 展示,文件系统不变)
         const target = args[0];
@@ -193,14 +202,16 @@ function createFakeShell(stream, session, audit) {
         // su 密码模式:与 sudo 一致;支持 Ctrl+C 中止切换
         if (ch === '\r' || ch === '\n') {
           const pw = buf; buf = '';
-          if (pw === SU_PW) {
+          const expected = Object.prototype.hasOwnProperty.call(SU_PW_USERS, suTarget) ? String(SU_PW_USERS[suTarget]) : SU_PW;
+          if (pw === expected) {
             suWait = false;
-            out('\r\n' + C.green + '(su) 已切换到 root' + C.reset + '\r\n');
-            console.log(`[SU] 密码正确(长度 ${pw.length},不回显明文)`);
+            user = suTarget;
+            out('\r\n' + C.green + `(su) 已切换到 ${suTarget}` + C.reset + '\r\n');
+            console.log(`[SU] 密码正确(目标=${suTarget},长度 ${pw.length},不回显明文)`);
             out(prompt());
           } else {
             out('\r\n' + C.red + 'su: Authentication failure' + C.reset + '\r\n');
-            console.log(`[SU] 密码不匹配(收到=${JSON.stringify(pw)})`);
+            console.log(`[SU] 密码不匹配(目标=${suTarget},收到=${JSON.stringify(pw)})`);
             suWait = false;
             out(prompt());
           }
@@ -215,6 +226,9 @@ function createFakeShell(stream, session, audit) {
         continue; // 密码字符不进入普通行缓冲,也不回显
       }
       if (ch === '\r' || ch === '\n') {
+        // 真实 tty 会把回车回显成 CRLF;补上,否则自动填充看到的是 `su - opsPassword:`
+        // (命令回显和提示粘在同一行,正则要求 Password 前有分隔符,会判不出提示)。
+        out('\r\n');
         if (buf.trim()) {
           history.push(buf.trim());
           runCmd(buf);

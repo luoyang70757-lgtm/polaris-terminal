@@ -110,9 +110,10 @@ async function waitFor(c, expr, n, timeout = 12000) {
     eq(await ev(c, `document.getElementById('f-accounts-empty').classList.contains('hidden')`), true, '有账号后空态提示隐藏');
     await ev(c, `(() => { const r=document.querySelector('#f-accounts-list .acct-row');
       r.querySelector('.acct-label').value='运维'; r.querySelector('.acct-username').value='ops';
-      r.querySelector('.acct-password').value='ops123'; return true; })()`);
+      r.querySelector('.acct-password').value='ops123'; r.querySelector('.acct-su-password').value='su-ops'; return true; })()`);
     // 眼睛按钮(验证存在且可点)
     eq(await ev(c, `!!document.querySelector('#f-accounts-list .pwd-eye')`), true, '账号行有显示/隐藏密码按钮');
+    eq(await ev(c, `!!document.querySelector('#f-accounts-list .acct-su-password')`), true, '账号行有独立的 su 密码输入框');
     eq(await ev(c, `(() => { const r=document.querySelector('#f-accounts-list .acct-row'); const eye=r.querySelector('.pwd-eye'); eye.click(); const t=r.querySelector('.acct-password').type; eye.click(); return t; })()`), 'text', '眼睛按钮切换 password→text');
     await ev(c, `document.querySelector('#f-accounts-list .pwd-eye').click(); true`); // 恢复密码框
     await ev(c, `(async()=>{ await doSaveSession(null); return true; })()`);
@@ -122,14 +123,14 @@ async function waitFor(c, expr, n, timeout = 12000) {
       const row=document.querySelector('.asset-item[data-session-id="'+s.id+'"]');
       return { id:s.id, user:s.username, pass:s.password, acc:s.accounts, tip:row ? row.title : '' }; })()`);
     eq([saved.user, saved.pass], ['admin', 'admin123'], '默认账号存 username/password 列');
-    eq(saved.acc, [{ id: saved.acc[0].id, label: '运维', username: 'ops', password: 'ops123', privateKey: '', passphrase: '' }], '其他账号加密入库后解密返回(备注/用户名/密码)');
+    eq(saved.acc, [{ id: saved.acc[0].id, label: '运维', username: 'ops', password: 'ops123', suPassword: 'su-ops', privateKey: '', passphrase: '' }], '其他账号加密入库后解密返回(备注/用户名/密码/su 密码)');
     if (/另有 1 个账号/.test(saved.tip)) ok('会话列表悬停提示「另有 1 个账号」'); else bad('会话列表悬停提示「另有 1 个账号」', saved.tip);
     eq(await ev(c, `!document.getElementById('session-modal').classList.contains('hidden')`), false, '保存后会话弹窗关闭');
 
     // ② 编辑回填
     await ev(c, `openSessionModal(state.sessions.find(x=>x.name==='多账号机')); true`);
     eq(await ev(c, `document.querySelectorAll('#f-accounts-list .acct-row').length`), 1, '编辑时回填账号行');
-    eq(await ev(c, `(() => { const r=document.querySelector('#f-accounts-list .acct-row'); return [r.querySelector('.acct-label').value,r.querySelector('.acct-username').value,r.querySelector('.acct-password').value]; })()`), ['运维', 'ops', 'ops123'], '回填备注/用户名/密码');
+    eq(await ev(c, `(() => { const r=document.querySelector('#f-accounts-list .acct-row'); return [r.querySelector('.acct-label').value,r.querySelector('.acct-username').value,r.querySelector('.acct-password').value,r.querySelector('.acct-su-password').value]; })()`), ['运维', 'ops', 'ops123', 'su-ops'], '回填备注/用户名/密码/su 密码');
     eq(await ev(c, `document.getElementById('session-advanced').open`), true, '有其他账号时自动展开高级选项');
     await ev(c, `closeSessionModal(); true`);
 

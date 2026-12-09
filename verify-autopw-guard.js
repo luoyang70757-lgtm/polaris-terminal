@@ -85,19 +85,19 @@ if (api) {
   const v4 = api.autoFillVerdict({ lastCmd: 'docker ps', sends: 0 });
   if (v4.send === true && v4.reason === 'ok') ok('普通命令后的 Password: 提示 → 照常自动填充（不影响原来的二级认证场景）');
   else bad('正常场景应继续自动填充', v4);
-  // su 侧熔断(现场:30 秒内点 6 次「切换 root」= 6 连发错 root 密码)
+  // su 侧熔断(现场:30 秒内点 6 次「切换 root」= 6 连发错 root 密码;多账号后按目标用户分别记账)
   const s1 = api.suAutoVerdict({ fails: 0 });
   const s2 = api.suAutoVerdict({ fails: api.SU_MAX_FAILS });
   const s3 = api.suAutoVerdict({ blocked: true });
-  if (s1.send === true && s2.send === false && s3.send === false) ok(`root 密码被拒 ${api.SU_MAX_FAILS} 次后 / 已熔断 → 不再自动发送（只允许手动输入）`);
+  if (s1.send === true && s2.send === false && s3.send === false) ok(`su 密码被拒 ${api.SU_MAX_FAILS} 次后 / 已熔断 → 不再自动发送（只允许手动输入）`);
   else bad('su 侧熔断判定不对', { s1, s2, s3 });
   // 失败文案要分得清是谁的密码错了:su 的错不能把登录密码的自动填充也熔断
   const sc = [['su: Authentication failure', 'su'], ['# su: Authentication failure', 'su'],
     ['Authentication failure', 'other'], ['Sorry, try again.', 'other'], ['Last login: Fri', 'none'], ['', 'none']];
   let scOk = true;
   for (const [txt, want] of sc) if (api.authFailScope(txt) !== want) { scOk = false; bad(`authFailScope(${JSON.stringify(txt)}) 应为 ${want}`, api.authFailScope(txt)); }
-  if (scOk) ok(`失败归属分流：${sc.length} 种（su 的错只扣 root 密码 / 其它扣登录密码 / 非失败不扣）`);
-  if (api.suSkipHint('blocked') && api.suSkipHint('ok') === '') ok('root 密码熔断有人话提示（含 pam_faillock 风险说明）');
+  if (scOk) ok(`失败归属分流：${sc.length} 种（su 的错只扣该目标账号 / 其它扣登录密码 / 非失败不扣）`);
+  if (api.suSkipHint('blocked') && api.suSkipHint('ok') === '') ok('su 密码熔断有人话提示（含 pam_faillock 风险说明）');
   else bad('su 熔断提示缺失');
 
   const v5 = api.autoFillVerdict();
@@ -136,12 +136,14 @@ if (/const raw = typeof data === 'string' \? data : \(t\.autoPwDec/.test(filler)
   bad('还有分支直接用 t.autoPwDec 解码（绕过了 decodePromptChunk）');
 } else ok('没有旁路解码（全部经过 decodePromptChunk）');
 
-// ⑦ 手打 su + 已存 su_password → 用 root 密码，而不是登录密码
-if (/if \(!t\.suAutoPw && !t\.suPending && !t\.suAutoPassSent && t\.session && t\.session\.su_password &&\s*\n?\s*promptOwnerIsSu\(t\.lastCmd\)\)/.test(filler)) {
-  ok('手打 `su` 时：会话里有 su_password 就武装 root 密码（绝不发登录密码）');
-} else bad('手打 su 没有接管为 root 密码');
-if (/非 su 语境,丢弃已武装的 root 密码/.test(filler)) ok('root 密码只在 su 语境发送（避免误发给 sudo/passwd）');
-else bad('没有"非 su 语境丢弃 root 密码"的保护');
+// ⑦ 手打 su：按目标用户选密码（root → su_password；其他账号 → 自己的 suPassword）
+if (/if \(!t\.suAutoPw && !t\.suPending && !t\.suAutoPassSent && t\.session &&\s*\n?\s*promptOwnerIsSu\(t\.lastCmd\)\)/.test(filler) &&
+    /const typedUser = parseSuTargetName\(t\.lastCmd\)/.test(filler) &&
+    /suTargetPassword\(typedTarget\)/.test(filler)) {
+  ok('手打 `su` 时：按目标用户选密码（root → su_password/root 账号；其他账号 → 自己的 suPassword），绝不发当前登录密码');
+} else bad('手打 su 没有按目标用户接管密码');
+if (/非 su 语境,丢弃已武装的 su 密码/.test(filler)) ok('su 密码只在 su 语境发送（避免误发给 sudo/passwd）');
+else bad('没有"非 su 语境丢弃 su 密码"的保护');
 
 // ⑧ 状态字段与生命周期
 const full = src;
