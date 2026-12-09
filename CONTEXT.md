@@ -6,7 +6,7 @@
 
 ## 项目与目标
 
-Polaris（北极星）— Electron SSH/SFTP 终端。开发主线：**参考 Chaterm 完善功能**，本会话聚焦：堡垒机（JumpServer + H3C）对接与体验打磨、SFTP（v1.0.25 起交给本机 WinSCP）、稳定性修复、全量日志、**CI 发布流水线（GitHub Releases）**。当前版本 **v1.0.6**（2026-12-09；历史 Releases/`v*` 标签已清理，以下 v1.0.x 仅作开发历史）。**未发版续做（2026-12）**：一个会话多账号 + `su` 多账号切换（见第 42 条）。
+Polaris（北极星）— Electron SSH/SFTP 终端。开发主线：**参考 Chaterm 完善功能**，本会话聚焦：堡垒机（JumpServer + H3C）对接与体验打磨、SFTP（v1.0.25 起交给本机 WinSCP）、稳定性修复、全量日志、**CI 发布流水线（GitHub Releases）**。当前版本 **v1.0.7**（2026-12-09；历史 Releases/`v*` 标签已清理，以下 v1.0.x 仅作开发历史）。v1.0.7：一个会话多账号 + `su` 多账号切换（见第 42 条）。
 
 - 架构：单文件主进程 `main.js`（~2700 行）+ 渲染进程 `src/renderer.js`（~10000 行）+ `preload.js` contextBridge 安全桥（无 nodeIntegration）
 

@@ -1,5 +1,11 @@
 # 更新日志
 
+## v1.0.7（2026-12-09）
+
+**一个会话多账号 + su 多账号切换** —— 已连接 SSH 会话可从标签右键 / 命令面板直接 `su` 到 root 或任一已保存账号，不重连、不丢终端现场；每套账号可单独填「su 密码」（留空用登录密码），root 仍用会话 root 密码。手敲 `su - ops` 也会按目标账号取密码，**绝不误发当前登录密码**；su 失败按目标账号熔断，A 账号被拒不会连坐 B 账号。详见 [`docs/release-v1.0.7.md`](docs/release-v1.0.7.md)。
+
+回归：`verify-su-root.js` 20/20、`verify-session-accounts.js` 78/78、`verify-session-accounts-ui.js` 38/38、`verify-autopw-guard.js` 31/31；`node run-verify.js --pure` 16/16 脚本 536 断言；`verify-export-encrypt.js` 36/36（e2e）。
+
 ## v1.0.6（2026-12-09）
 
 **导出会话必须单独设置密码，Excel 用该密码加密** —— 导出前弹「设置导出密码」（至少 8 位、两次确认），主进程在内存里生成 `.xlsx` 后用标准 ECMA-376 Agile Encryption 整体加密，只把加密字节写盘，不落明文临时文件；导入加密文件时输入同一密码，密码错不关弹窗。密码与 App 解锁密码无关，不写 localStorage/日志/命令行。附带 v1.0.5 后的两项改动：一个会话多套登录账号；后台一次性连接沿用主会话的主机指纹口径。详见 [`docs/release-v1.0.6.md`](docs/release-v1.0.6.md)。
