@@ -22,3 +22,6 @@ Gruvbox Dark / One Half Dark / Iceberg / Rosé Pine / GitHub / One Half Light）
 
 第三方 npm 依赖的许可见 `node_modules/<pkg>/LICENSE`（Electron、xterm.js、ssh2、xlsx、tar 等），
 打包产物中随依赖一同分发。
+
+会话导出加密使用 **officecrypto-tool**（MIT License，其 ECMA-376 Agile Encryption 实现源自
+xlsx-populate，Copyright © 2017 Thomas Hsieh 等）；只用于本地导出/导入的密码加解密，不联网。

@@ -350,6 +350,17 @@ const els = {
   importFile: $('import-file'),
   importTemplate: $('import-template'),
   importOverwrite: $('import-overwrite'),
+  // 导出设密码 / 导入输密码(文件密码与 App 解锁密码无关)
+  filePwdModal: $('file-pwd-modal'),
+  filePwdTitle: $('file-pwd-title'),
+  filePwdHint: $('file-pwd-hint'),
+  filePwdLabel: $('file-pwd-label'),
+  filePwdInput: $('file-pwd-input'),
+  filePwdInput2: $('file-pwd-input2'),
+  filePwdConfirmWrap: $('file-pwd-confirm-wrap'),
+  filePwdMsg: $('file-pwd-msg'),
+  filePwdOk: $('file-pwd-ok'),
+  filePwdCancel: $('file-pwd-cancel'),
 
   // 新手引导向导
   onboardingModal: $('onboarding-modal'),
@@ -1763,15 +1774,10 @@ function recordRecent(sessionId) {
   saveRecent();
 }
 
-// 导出会话到 Excel(.xlsx):导入/导出只保留这一种格式(加密备份/CSV 已删除)。
-// 密码列与导入模板一致,文件里是明文 → 提示用户妥善保管。
-async function exportSessionsToXlsx(data) {
-  const res = await window.api.exportSessions(data);
-  if (res && res.ok) {
-    setStatus(`已导出 ${res.count} 个会话 → ${res.path}(含明文密码,请妥善保管)`, 'var(--green)');
-  } else if (res && !res.canceled) {
-    alert((res && res.error) || '导出失败');
-  }
+// 导出会话到 Excel(.xlsx):导出前必须单独设置「导出密码」,文件用该密码加密(ECMA-376 Agile)。
+// 密码与 App 解锁密码无关、不落盘;Excel/WPS 打开或导回 Polaris 都要输入它。
+function exportSessionsToXlsx(data) {
+  promptFilePwd('set', { type: 'export', data }, `将导出 ${data.length} 个会话。`);
 }
 
 // 导出会话:选中分组→导该分组(含子分组);否则 勾选 > 搜索 > 全部(与选择逻辑同步)
@@ -1790,7 +1796,7 @@ async function exportSessions() {
     rows = state.sessions;
   }
   if (!rows.length) { alert('没有可导出的会话'); return; }
-  await exportSessionsToXlsx(rows.map((s) => ({
+  exportSessionsToXlsx(rows.map((s) => ({
     name: s.name, host: s.host, port: s.port, username: s.username,
     password: s.password || '', group: s.group_name || '默认分组',
   })));
@@ -1801,7 +1807,7 @@ async function exportGroup(gid, groupName) {
   const ids = new Set(collectGroupAndDescendants(Number(gid)));
   const rows = state.sessions.filter((s) => ids.has(Number(s.group_id)));
   if (!rows.length) { alert(`分组「${groupName}」没有会话可导出`); return; }
-  await exportSessionsToXlsx(rows.map((s) => ({
+  exportSessionsToXlsx(rows.map((s) => ({
     name: s.name, host: s.host, port: s.port, username: s.username,
     password: s.password || '', group: groupName || '默认分组',
   })));
@@ -4267,6 +4273,69 @@ function closeImportModal() {
   els.importModal.classList.add('hidden');
 }
 
+// ---- 会话文件密码弹窗(导出设密码 set / 导入输密码 enter) ----
+// 密码只用于这一个导出文件,与 App 解锁密码无关;明文不落盘、不写日志。
+let filePwdAction = null; // { type:'export', data } | { type:'import', buf }
+function promptFilePwd(mode, action, detail) {
+  filePwdAction = action;
+  // 放到 DOM 末尾 → topVisibleModal()（焦点锁/按键路由取最后一个可见 .modal）一定认到它，
+  // 避免「新手引导/设置窗还开着时导出，密码键被别的弹窗抢走」。
+  try { document.body.appendChild(els.filePwdModal); } catch { /* ignore */ }
+  const isSet = mode === 'set';
+  els.filePwdTitle.textContent = isSet ? '设置导出密码' : '输入文件密码';
+  els.filePwdHint.textContent = isSet
+    ? (detail ? detail + ' ' : '') + '导出的 Excel 会用这个密码加密(与 App 解锁密码无关),在 Excel/WPS 打开或导入 Polaris 时都要输入它。'
+    : (detail ? detail + ' ' : '') + '该 Excel 文件已加密,请输入导出时设置的密码。';
+  els.filePwdLabel.textContent = isSet ? '导出密码(至少 8 位,不要用 App 解锁密码)' : '导出密码';
+  els.filePwdConfirmWrap.classList.toggle('hidden', !isSet);
+  els.filePwdInput.value = '';
+  els.filePwdInput2.value = '';
+  els.filePwdMsg.classList.add('hidden');
+  els.filePwdModal.classList.remove('hidden');
+  focusModalInput(els.filePwdModal, els.filePwdInput);
+}
+function closeFilePwd() {
+  filePwdAction = null;
+  els.filePwdModal.classList.add('hidden');
+}
+async function confirmFilePwd() {
+  const action = filePwdAction;
+  const isSet = !els.filePwdConfirmWrap.classList.contains('hidden');
+  const p1 = els.filePwdInput.value;
+  const showErr = (m) => {
+    els.filePwdMsg.textContent = m;
+    els.filePwdMsg.classList.remove('hidden');
+    try { els.filePwdInput.focus(); els.filePwdInput.select(); } catch { /* ignore */ }
+  };
+  if (!p1) { showErr('请输入密码'); return; }
+  if (isSet) {
+    if (p1.length < 8) { showErr('导出密码至少 8 位'); return; }
+    if (p1 !== els.filePwdInput2.value) { showErr('两次密码不一致'); return; }
+  }
+  if (!action) { closeFilePwd(); return; }
+  if (action.type === 'export') {
+    closeFilePwd(); // 关闭后再拉起原生保存框(避免密码框被对话框抢焦点的问题)
+    const res = await window.api.exportSessions(action.data, p1);
+    if (res && res.ok) {
+      setStatus(`已导出 ${res.count} 个会话(密码加密) → ${res.path}`, 'var(--green)');
+    } else if (res && !res.canceled) {
+      alert((res && res.error) || '导出失败');
+    }
+  } else if (action.type === 'import') {
+    // 密码错时不要关弹窗:把错误显示在弹窗里让用户重输
+    els.filePwdOk.disabled = true;
+    const res = await window.api.openXlsx(action.buf, p1);
+    els.filePwdOk.disabled = false;
+    if (res && res.ok) {
+      closeFilePwd();
+      els.importResult.innerHTML = '';
+      await applyImportedXlsx(res.data);
+    } else {
+      showErr((res && res.error) || '密码错误,请重新输入');
+    }
+  }
+}
+
 // 重名清单预览:去重后最多列 20 个,超出的用"…等 N 条"收尾(防止几百条刷屏)
 function dupNamesPreview(names) {
   const uniq = [...new Set(names)];
@@ -4430,9 +4499,29 @@ async function importFromExcel() {
     return;
   }
   try {
+    const buf = new Uint8Array(await file.arrayBuffer()); // 把文件读成二进制
+    // 允许输错密码后重新选同一个文件(change 事件才会再次触发)
+    els.importFile.value = '';
+    // 加密的文件走主进程解密(密码错误时弹窗保留,让用户重输);明文模板直接解析
+    const res = await window.api.openXlsx(buf, '');
+    if (res && res.ok) { els.importResult.innerHTML = ''; await applyImportedXlsx(res.data); return; }
+    if (res && res.needPassword) {
+      els.importResult.innerHTML = '<span class="dim">该文件已加密,请在弹窗里输入导出密码…</span>';
+      promptFilePwd('enter', { type: 'import', buf });
+      return;
+    }
+    els.importResult.innerHTML = `<span class="bad">${(res && res.error) || '读取 Excel 失败'}</span>`;
+  } catch (err) {
+    els.importResult.innerHTML = `<span class="bad">读取 Excel 失败: ${err.message}</span>`;
+  }
+}
+
+// 明文 xlsx 字节(手工整理/模板，或已用导出密码解密后的会话包) → 行数组 → 导入预览。
+// 首行若是表头就跳过;真正的落库仍要用户点「导入」。
+async function applyImportedXlsx(data) {
+  try {
     const XLSX = await loadXlsx();
-    const buf = await file.arrayBuffer(); // 把文件读成二进制
-    const wb = XLSX.read(buf);             // SheetJS 解析成工作簿
+    const wb = XLSX.read(new Uint8Array(data), { type: 'array' }); // SheetJS 解析成工作簿
     const sheet = wb.Sheets[wb.SheetNames[0]]; // 只读第一个 sheet
     const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' }); // 转二维数组
     // 首行若是表头就跳过
@@ -11114,6 +11203,12 @@ els.importSave.addEventListener('click', doImport);
 els.importCancel.addEventListener('click', closeImportModal);
 els.importExcel.addEventListener('click', () => els.importFile.click()); // 按钮 → 触发隐藏的文件选择框
 els.importFile.addEventListener('change', importFromExcel); // 选中文件后解析导入
+// 会话文件密码弹窗(导出设密码 / 导入输密码)
+els.filePwdOk.addEventListener('click', confirmFilePwd);
+els.filePwdCancel.addEventListener('click', closeFilePwd);
+for (const el of [els.filePwdInput, els.filePwdInput2]) {
+  el.addEventListener('keydown', (e) => { if (isEnterSubmit(e)) { e.preventDefault(); confirmFilePwd(); } });
+}
 // 新手引导向导
 els.obNext.addEventListener('click', obNext);
 els.obBack.addEventListener('click', obBack);
@@ -12602,7 +12697,7 @@ const COMMANDS = [
   { name: '端口探测', hint: '', run: () => openProbeModal() },
   { name: '导入主机(Excel)', hint: '.xlsx', run: () => openImportModal() },
   { name: '导入 SSH 配置', hint: '~/.ssh/config', run: () => importSshConfigSelected() },
-  { name: '导出会话', hint: '', run: () => exportSessions() },
+  { name: '导出会话', hint: '导出密码加密', run: () => exportSessions() },
   { name: '堡垒机面板', hint: '', run: () => openBastionPanel() },
   { name: 'JumpServer 资产', hint: '', run: () => openJmsModal() },
   { name: '折叠会话列表', hint: '⌘⇧P', run: () => toggleSessionPanel() },

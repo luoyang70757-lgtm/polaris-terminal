@@ -153,8 +153,11 @@ const beforeWith = dialogs.length;
 const skipVerify = { host: 'skip-host', verifyHostKey: false, autoTrustHostKey: false };
 eq(connectOpts.withHostVerify(skipVerify), skipVerify, '#22 verifyHostKey=false 时一次性连接跳过指纹校验(不弹框)');
 eq(dialogs.length, beforeWith, '#23 跳过校验时没有新增弹窗');
-const rendererSrc = fs.readFileSync(path.join(__dirname, 'src/renderer.js'), 'utf8');
-const mainSrc = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+// Windows 上 core.autocrlf=true 会把工作副本转成 CRLF，而下面的 fnBody 用 '\n}\n' 找函数结尾 →
+// 不归一化会误报「区块不完整」（CI/Linux 的 LF 副本不受影响）。统一按 LF 断言。
+const rendererSrc = fs.readFileSync(path.join(__dirname, 'src/renderer.js'), 'utf8').replace(/\r\n/g, '\n');
+const mainSrc = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8').replace(/\r\n/g, '\n');
+
 const fnBody = (src, name, endMarker) => {
   const start = src.indexOf(`function ${name}(`);
   assert.ok(start >= 0, `找不到 ${name}`);

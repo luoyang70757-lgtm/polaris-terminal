@@ -525,7 +525,7 @@
         <button id="import-template" class="btn-ghost">⬇ 下载导入模板</button>
         <input type="file" id="import-file" accept=".xlsx" class="hidden" />
       </div>
-      <p class="import-hint dim">Excel 列顺序: <code>名称,主机,端口,用户名,密码,分组</code>(首行表头会自动识别跳过)。只支持 <b>.xlsx</b> 文件,可直接用 Excel / WPS 编辑导入模板。</p>
+      <p class="import-hint dim">Excel 列顺序: <code>名称,主机,端口,用户名,密码,分组</code>(首行表头会自动识别跳过)。支持 <b>.xlsx</b> 文件:加密导出的会话包会提示输入导出密码,手工整理的明文模板可直接导入。</p>
       <label class="field field-check"><span>覆盖更新已存在的会话(同名时用文件里的数据更新,而不是跳过)</span>
         <input type="checkbox" id="import-overwrite" />
       </label>
@@ -533,6 +533,26 @@
       <div class="modal-actions">
         <button id="import-save" class="btn-primary">导入</button>
         <button id="import-cancel" class="btn-ghost">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 会话文件密码弹窗(导出设密码 / 导入输密码共用) ============ -->
+  <div id="file-pwd-modal" class="modal hidden">
+    <div class="modal-card">
+      <h3 id="file-pwd-title">设置导出密码</h3>
+      <p class="pwd-hint dim" id="file-pwd-hint">导出的 Excel 会用这个密码加密,导入时需输入它。</p>
+      <label class="field"><span id="file-pwd-label">导出密码(至少 8 位,不要用 App 解锁密码)</span>
+        <input id="file-pwd-input" type="password" autocomplete="new-password" />
+      </label>
+      <div id="file-pwd-confirm-wrap" class="field">
+        <span>确认密码</span>
+        <input id="file-pwd-input2" type="password" autocomplete="new-password" />
+      </div>
+      <div id="file-pwd-msg" class="error hidden"></div>
+      <div class="modal-actions">
+        <button id="file-pwd-ok" class="btn-primary">确定</button>
+        <button id="file-pwd-cancel" class="btn-ghost">取消</button>
       </div>
     </div>
   </div>

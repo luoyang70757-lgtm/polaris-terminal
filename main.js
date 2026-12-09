@@ -2263,7 +2263,7 @@ function buildMenu() {
         { label: '新建会话', accelerator: 'CmdOrCtrl+N', click: send('menu:new-session') },
         { label: '新建分组…', click: send('menu:new-group') },
         { label: '导入主机(Excel)…', click: send('menu:import') },
-        { label: '导出会话(Excel)…', click: send('menu:export') },
+        { label: '导出会话(加密 Excel)…', click: send('menu:export') },
         { type: 'separator' },
         { label: '锁定', accelerator: 'CmdOrCtrl+L', click: send('menu:lock') },
         { type: 'separator' },
