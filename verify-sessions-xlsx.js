@@ -22,7 +22,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const XLSX = require('xlsx');
-const { HEADERS, sessionToRow, buildWorkbook, buildXlsxBuffer, writeSessionsXlsx } = require('./lib/sessions-xlsx');
+const { HEADERS, sessionToRow, buildWorkbook, buildXlsxBuffer, writeSessionsXlsx, safeFileBaseName, exportFileName } = require('./lib/sessions-xlsx');
 const secure = require('./lib/xlsx-secure');
 
 let passed = 0, failed = 0;
@@ -78,6 +78,18 @@ try {
   eq(secure.isEncrypted(fs.readFileSync(file)), false, '② 明文 xlsx 被判定为「未加密」(导入时不弹密码框)');
 } catch (e) { bad('② 明文往返', e.message); }
 
+// ②b 单个分组导出:默认文件名 = 分组名(非法字符清洗,空名回落带时间戳的通用名)
+try {
+  eq(exportFileName('生产组'), '生产组.xlsx', '②b 分组名 → 文件名(自动补 .xlsx)');
+  eq(exportFileName('开发/测试:组*1'), '开发_测试_组_1.xlsx', '②b Windows 非法字符替换为 _');
+  eq(exportFileName(' 报表.xlsx '), '报表.xlsx', '②b 分组名自带 .xlsx 不重复拼接');
+  eq(exportFileName('con'), '_con.xlsx', '②b Windows 设备名加前缀,避免保存失败');
+  eq(exportFileName('...'), exportFileName(''), '②b 分组名清洗后为空 → 回落通用名');
+  eq(exportFileName('', new Date(Date.UTC(2026, 11, 8, 11, 22, 33))), 'Polaris加密会话_2026-12-08_11_22_33.xlsx', '②b 无分组名保留时间戳默认名');
+  eq(safeFileBaseName('  '), '', '②b 空白分组名 → 空');
+  eq(Array.from(safeFileBaseName('组'.repeat(200))).length, 120, '②b 文件名限长 120 字符');
+} catch (e) { bad('②b 导出文件名', e.message); }
+
 // ③ 密码加密 / 解密(ECMA-376 Agile)
 try {
   const rows = [
@@ -128,9 +140,11 @@ try {
   eq(/if \(!\/\\\.xlsx\$\/i\.test\(file\.name\)\)/.test(r), true, '④ importFromExcel 拒绝非 .xlsx 文件');
   eq(/els\.importFile\.addEventListener\('change', importFromExcel\)/.test(r), true, '④ 文件选择仍接线');
   eq(/function promptFilePwd\(mode, action, detail\)/.test(r), true, '④ 有文件密码弹窗函数(导出 set / 导入 enter)');
-  eq(/promptFilePwd\('set', \{ type: 'export', data \}/.test(r), true, '④ 导出前必弹「设置导出密码」');
+  eq(/promptFilePwd\('set', \{ type: 'export', data, defaultName \}/.test(r), true, '④ 导出前必弹「设置导出密码」并带默认文件名');
   eq(/promptFilePwd\('enter', \{ type: 'import', buf \}\)/.test(r), true, '④ 加密文件导入弹「输入文件密码」');
-  eq(/window\.api\.exportSessions\(action\.data, p1\)/.test(r), true, '④ 导出把密码一起交给主进程');
+  eq(/window\.api\.exportSessions\(action\.data, p1, action\.defaultName\)/.test(r), true, '④ 导出把密码与默认文件名一起交给主进程');
+  eq(/exportGroup[\s\S]*?exportSessionsToXlsx\([\s\S]*?\), groupName\);/.test(r), true, '④ 右键「导出此分组」用分组名作文件名');
+  eq(/state\.activeGroupId != null[\s\S]*?defaultName = g \? g\.name : ''/.test(r), true, '④ 分组选中时导出也带分组名');
   eq(/window\.api\.openXlsx\(action\.buf, p1\)/.test(r), true, '④ 导入解密把密码交给主进程');
   eq(/openXlsx\(buf, ''\)/.test(r), true, '④ 先探测是否加密(无密码探测)');
   eq(/needPassword/.test(r), true, '④ 按 needPassword 决定是否弹密码框');
@@ -160,6 +174,8 @@ try {
   eq(/needPassword: true, error: '该 Excel 文件已加密/.test(ipc), true, '⑤ 加密文件首次探测回 needPassword');
   eq(/await xlsxSecure\.decryptXlsxSafe\(raw, password\)/.test(ipc), true, '⑤ 带密码时解密并校验');
   eq(/filters: \[\{ name: 'Excel 文件\(密码加密\)', extensions: \['xlsx'\] \}\]/.test(ipc), true, '⑤ 保存对话框只允许 .xlsx(文案标注密码加密)');
+  eq(/defaultPath: sessionsXlsx\.exportFileName\(defaultName\)/.test(ipc), true, '⑤ 默认文件名由分组名生成');
+  eq(/H\.handle\('sessions:export', async \(_e, \{ rows, password, defaultName \}\)/.test(ipc), true, '⑤ 导出 IPC 接收 defaultName');
   eq(/sessions:importBackup|sessions:importExternal|parseCsv|parseIniText|encryptBytes|decryptBytes/.test(ipc), false, '⑤ 备份/外部导入/CSV 相关实现已删');
   eq(/sessions:importSshConfig/.test(ipc), true, '⑤ ~/.ssh/config 一键导入保留');
 } catch (e) { bad('⑤ 主进程 handler', e.message); }
@@ -168,7 +184,7 @@ try {
 try {
   const pre = fs.readFileSync(path.join(__dirname, 'preload.js'), 'utf8');
   eq(/importBackup|importExternal|getPathForFile/.test(pre), false, '⑥ preload 不再暴露已删通道');
-  eq(/exportSessions: \(rows, password\) => ipcRenderer\.invoke\('sessions:export', \{ rows, password \}\)/.test(pre), true, '⑥ exportSessions 签名带 password');
+  eq(/exportSessions: \(rows, password, defaultName\) => ipcRenderer\.invoke\('sessions:export', \{ rows, password, defaultName \}\)/.test(pre), true, '⑥ exportSessions 签名带 password 与 defaultName');
   eq(/openXlsx: \(buf, password\) => ipcRenderer\.invoke\('sessions:openXlsx', \{ buf, password \}\)/.test(pre), true, '⑥ openXlsx 桥接存在');
   const html = fs.readFileSync(path.join(__dirname, 'src/index.html'), 'utf8');
   eq(/importBackup|importExternal|import-sshconfig|import-text/.test(html), false, '⑥ HTML 无已删控件');
