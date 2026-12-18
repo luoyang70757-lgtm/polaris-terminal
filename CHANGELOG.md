@@ -1,5 +1,11 @@
 # 更新日志
 
+## v1.0.8（2026-12-18）
+
+**修复堡垒机/临时会话保存 root 密码报「会话不存在」+ su/root 密码确认即自动持久保存** —— 堡垒机资产与快捷连接的临时会话 id 不在 SQLite `sessions` 表里，之前保存 root 密码走 `sessions:update` 必然失败；现在临时会话改存本机加密的 `su-passwords.json`（按资产身份记账，`safeStorage` `enc:v1:` 加密，权限 0600），普通会话仍写 `sessions` 加密列，重连/重启后自动回填并直接切换。密码框去掉「记住到本会话」勾选框，确认即保存；另放宽 `Password for <user>:` 提示识别，并让单分组导出默认用清洗后的分组名作文件名。详见 [`docs/release-v1.0.8.md`](docs/release-v1.0.8.md)。
+
+回归：`verify-su-root.js` 21/21（e2e）、`verify-session-accounts.js` 78/78、`verify-session-accounts-ui.js` 38/38、`node run-verify.js --pure` 16/16 脚本 551 断言、`verify-export-encrypt.js` 36/36（e2e）。
+
 ## v1.0.7（2026-12-09）
 
 **一个会话多账号 + su 多账号切换** —— 已连接 SSH 会话可从标签右键 / 命令面板直接 `su` 到 root 或任一已保存账号，不重连、不丢终端现场；每套账号可单独填「su 密码」（留空用登录密码），root 仍用会话 root 密码。手敲 `su - ops` 也会按目标账号取密码，**绝不误发当前登录密码**；su 失败按目标账号熔断，A 账号被拒不会连坐 B 账号。详见 [`docs/release-v1.0.7.md`](docs/release-v1.0.7.md)。
