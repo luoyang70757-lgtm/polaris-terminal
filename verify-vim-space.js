@@ -71,6 +71,9 @@ const bad = (n, e) => { failed++; console.error('  ✗ ' + n + (e ? ' -> ' + e :
     for (let i = 0; i < 30; i++) { sid = await ev(c, `(state.tabs.size ? [...state.tabs.keys()][0] : null)`); if (sid && await ev(c, `state.tabs.get('${sid}').status`) === 'connected') break; await sleep(300); }
     if (!sid) throw new Error('未能建立 SSH 连接');
     ok('SSH 连接建立(sid=' + sid + ')');
+    // 等连接初始化(编码探针 + finishInitClean 清屏)结束,避免清屏与模拟的 vim 转义序列交叠
+    for (let i = 0; i < 25; i++) { if (!(await ev(c, `!!state.tabs.get('${sid}').initMask`))) break; await sleep(200); }
+    await sleep(400);
 
     // A. 模拟 vim 进入(真实 vim + mouse):alt-screen + bracketed paste + SGR 鼠标上报 + 应用光标键
     await ev(c, `state.tabs.get('${sid}').term.write('\\x1b[?1049h\\x1b[?2004h\\x1b[?1006h\\x1b[?1000h\\x1b[?1h'); true`);

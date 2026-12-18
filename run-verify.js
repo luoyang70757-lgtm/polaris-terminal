@@ -21,7 +21,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 const ROOT = __dirname;
 
@@ -88,6 +88,39 @@ function parseCounts(out) {
   return null;
 }
 
+// 超时兜底:verify 脚本里的 Electron 是 detached spawn(独立进程组),只杀测试脚本的进程组
+// 会把它留成孤儿 —— 孤儿窗口抢焦点/占端口,后续脚本会莫名超时或输入丢失(实测级联)。
+// 先按 PPID 树收集全部后代再一起 SIGKILL(POSIX;Windows 由进程组/任务树兜底)。
+function killTreeDeep(pid) {
+  const pids = new Set([pid]);
+  if (process.platform !== 'win32') {
+    try {
+      const out = execFileSync('ps', ['-eo', 'pid=,ppid='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const children = new Map();
+      for (const line of out.split('\n')) {
+        const m = line.trim().match(/^(\d+)\s+(\d+)$/);
+        if (!m) continue;
+        const p = Number(m[2]);
+        if (!children.has(p)) children.set(p, []);
+        children.get(p).push(Number(m[1]));
+      }
+      const queue = [pid];
+      while (queue.length) {
+        const cur = queue.shift();
+        for (const c of children.get(cur) || []) {
+          if (!pids.has(c)) { pids.add(c); queue.push(c); }
+        }
+      }
+    } catch { /* ps 不可用时退化只杀进程组 */ }
+  }
+  try { process.kill(-pid, 'SIGKILL'); } catch { /* ignore */ }
+  for (const p of pids) {
+    if (p === pid) continue;
+    try { process.kill(p, 'SIGKILL'); } catch { /* 已退出 */ }
+  }
+  try { process.kill(pid, 'SIGKILL'); } catch { /* 已退出 */ }
+}
+
 function runOne(file, timeoutSec) {
   return new Promise((resolve) => {
     const started = Date.now();
@@ -105,7 +138,7 @@ function runOne(file, timeoutSec) {
     child.stderr.on('data', (s) => { const v = s.toString(); if (err.length < 200000) err += v; if (out.length < 400000) out += v; });
     const timer = setTimeout(() => {
       timedOut = true;
-      try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* ignore */ } }
+      try { killTreeDeep(child.pid); } catch { try { child.kill('SIGKILL'); } catch { /* ignore */ } }
     }, Math.max(10, timeoutSec) * 1000);
 
     child.on('close', (code) => {

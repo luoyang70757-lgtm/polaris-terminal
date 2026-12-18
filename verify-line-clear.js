@@ -8,9 +8,8 @@
  *   ② 拒绝手敲的危险命令时应清掉远端行上的文本(Ctrl+U):否则残留会被后续"一键命令"拼成一条。
  *
  * 观测通道:mock 审计日志(logs/audit-*.log)记录每段 `[IN]`/`[CMD]`。mock 能力边界(已规避):
- *   假 shell 不实现 printf/OSC-0(探针走 3s 超时兜底,那是 verify-enc-probe.js 的被测行为)、
- *   也不实现 Ctrl+U(所以"清行后本该丢掉的文本"在 mock 里仍留着)——故本脚本只断言
- *   **应用发出了什么**,不断言 mock 的 readline 行为。
+ *   假 shell 实现了 OSC-0 字符集探针回应(不再等 3s 兜底),但不实现 Ctrl+U(所以"清行后
+ *   本该丢掉的文本"在 mock 里仍留着)——故本脚本只断言**应用发出了什么**,不断言 mock 的 readline 行为。
  * 运行: node verify-line-clear.js(需 9379/2255 空闲)
  */
 const { spawn, execSync } = require('child_process');
@@ -29,6 +28,9 @@ process.env.MOCK_HTTP_PORT = String(SSH + 100);
 process.env.MOCK_SFTP_ROOT = MOCK_ROOT;
 const { start } = require('./mock/mock-server');
 const T0 = Date.now();
+// 基线:本脚本启动前 logs/ 里已有的审计文件属于之前的 verify 脚本(共用目录),
+// 它们若刚在 2s 内写完会被 mtime 窗误扫进来(例如上一条用例的 rm -rf 被误判成本次执行)。
+const BASELINE_LOGS = new Set(fs.existsSync(LOG_DIR) ? fs.readdirSync(LOG_DIR) : []);
 start();
 
 const appProc = spawn(require('electron'), ['.', '--dev', `--remote-debugging-port=${PORT}`], {
@@ -66,7 +68,7 @@ const ok = (n) => { passed++; console.log('  ✓ ' + n); };
 const bad = (n, e) => { failed++; console.error('  ✗ ' + n + (e ? ' → ' + e : '')); };
 function auditText() {
   try {
-    const files = fs.readdirSync(LOG_DIR).filter((f) => f.startsWith('audit-') && f.endsWith('.log'))
+    const files = fs.readdirSync(LOG_DIR).filter((f) => f.startsWith('audit-') && f.endsWith('.log') && !BASELINE_LOGS.has(f))
       .map((f) => ({ f, m: fs.statSync(path.join(LOG_DIR, f)).mtimeMs }))
       .filter((x) => x.m >= T0 - 2000).sort((a, b) => a.m - b.m);
     return files.map((x) => fs.readFileSync(path.join(LOG_DIR, x.f), 'utf8')).join('\n');

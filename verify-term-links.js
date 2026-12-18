@@ -140,6 +140,10 @@ const bad = (n, extra) => { failed++; console.error('  ✗ ' + n + (extra ? '  �
       await sleep(300);
     }
     if (!sid) throw new Error('连接未建立');
+    // 等编码探针 + finishInitClean(清屏重印提示符)结束,再往终端里写测试输出;
+    // 否则 300ms 后的清屏会把刚写入的 URL 行一起清掉(与真实用户操作时序一致:先等提示符落定)
+    for (let i = 0; i < 25; i++) { if (!(await ev(c, `!!state.tabs.get(${JSON.stringify(sid)}).initMask`))) break; await sleep(200); }
+    await sleep(400);
     const hasProv = await ev(c, `(function(){var t=state.tabs.get(${JSON.stringify(sid)});return !!(t&&t.linkProvider&&typeof t.linkProvider.dispose==='function');})()`);
     if (hasProv) ok('③ 终端注册了 linkProvider'); else bad('③ 终端没有 linkProvider');
 

@@ -229,6 +229,19 @@ function createFakeShell(stream, session, audit) {
         // 真实 tty 会把回车回显成 CRLF;补上,否则自动填充看到的是 `su - opsPassword:`
         // (命令回显和提示粘在同一行,正则要求 Password 前有分隔符,会判不出提示)。
         out('\r\n');
+        // 字符集探测探针:应用连接后会发 `printf '\x1b]0;POLARISENC:%s\x07' "${LC_ALL:-$LANG}"`。
+        // 真实 shell 会执行 printf 并输出 OSC-0 标题,应用据此在 ~300ms 内完成初始化;
+        // 旧 mock 不认 ESC 序列,只会把残片当未知命令回显 → 探针只能等满 3s 兜底超时,
+        // 期间终端被 initMask 遮住并显示「正在连接…」(verify-recommend 曾因此看不到回显)。
+        if (buf.includes('POLARISENC:')) {
+          // MOCK_PROBE_SILENT=1:模拟不支持 printf/OSC 的设备,不回应探针(verify-enc-probe 用来测 3s 兜底)
+          if (process.env.MOCK_PROBE_SILENT !== '1') {
+            out(`\x1b]0;POLARISENC:${process.env.MOCK_LANG || 'en_US.UTF-8'}\x07`);
+          }
+          buf = '';
+          if (!sudoWait && !suWait) out(prompt());
+          continue;
+        }
         if (buf.trim()) {
           history.push(buf.trim());
           runCmd(buf);

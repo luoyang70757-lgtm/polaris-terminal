@@ -12,8 +12,9 @@ const { spawn } = require('child_process');
 const fs = require('fs'); const os = require('os'); const path = require('path');
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'polaris-enc-'));
 const PORT = 9386; const SSH = 2222;
+// MOCK_PROBE_SILENT=1:让 mock shell 不回应 OSC-0 字符集探针 → 才能验证 3s 超时兜底路径
 const appProc = spawn(require('electron'), ['.', '--dev', `--remote-debugging-port=${PORT}`, '--no-sandbox', '--disable-gpu'], {
-  env: { ...process.env, POLARIS_LOCK_DIR: DIR, ELECTRON_DISABLE_SECURITY_WARNINGS: 'true' },
+  env: { ...process.env, POLARIS_LOCK_DIR: DIR, ELECTRON_DISABLE_SECURITY_WARNINGS: 'true', MOCK_PROBE_SILENT: '1' },
   stdio: ['ignore', 'ignore', 'ignore'], detached: true,
 });
 guardTimeout(120000, appProc);
