@@ -16,7 +16,7 @@ contextBridge.exposeInMainWorld('api', {
   updateSession: (id, s) => ipcRenderer.invoke('sessions:update', id, s),
   removeSession: (id) => ipcRenderer.invoke('sessions:remove', id),
   importSessions: (list) => ipcRenderer.invoke('sessions:import', list),
-  exportSessions: (rows, password) => ipcRenderer.invoke('sessions:export', { rows, password }),
+  exportSessions: (rows, password, defaultName) => ipcRenderer.invoke('sessions:export', { rows, password, defaultName }),
   openXlsx: (buf, password) => ipcRenderer.invoke('sessions:openXlsx', { buf, password }),
   importSshConfig: () => ipcRenderer.invoke('sessions:importSshConfig'),
   saveTemplate: () => ipcRenderer.invoke('template:save'),
@@ -107,6 +107,10 @@ contextBridge.exposeInMainWorld('api', {
   bastionClearAll: () => ipcRenderer.invoke('bastion:clearAll'),
   cryptoEncrypt: (text) => ipcRenderer.invoke('crypto:encrypt', text),
   cryptoDecrypt: (text) => ipcRenderer.invoke('crypto:decrypt', text),
+  // 临时会话(堡垒机资产/快捷连接)的 su/root 密码:按资产身份加密存本地文件
+  suPwGet: (key) => ipcRenderer.invoke('suPw:get', key),
+  suPwSet: (key, password) => ipcRenderer.invoke('suPw:set', key, password),
+  suPwDel: (key) => ipcRenderer.invoke('suPw:delete', key),
   // H3C 堡垒机:解码 accessclient:// token
   bastionDecode: (url) => ipcRenderer.invoke('bastion:decode', url),
   // H3C 原生 API(主进程用 persist:bastion 会话 cookie 直连 /shterm/api/*,webview 只做登录)

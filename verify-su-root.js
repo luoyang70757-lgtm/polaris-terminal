@@ -4,8 +4,8 @@
  *  ① 命令面板含「切换 root」命令;
  *  ② 会话连接后调用 switchToRoot → 终端收到 "Password: "(mock 打印),弹出密码框(password 类型 + 📋 粘贴按钮);
  *  ③ suPending 抑制 autoFillPassword(登录密码 admin123 ≠ root 密码 root123,不应误发);
- *  ④ 填 root123 确认 → mock 校验通过,终端显示「(su) 已切换到 root」,suPending 复位;
- *  ⑤ 再次切换后点「取消」→ 发送 Ctrl+C 中止 su(mock 显示 ^C),无新增授权;
+ *  ④ 填 root123 确认 → mock 校验通过,终端显示「(su) 已切换到 root」,suPending 复位,且密码自动保存;
+ *  ⑤ 再次切换自动使用已保存密码(不弹框);清空已保存密码后再切换并点「取消」→ 发送 Ctrl+C 中止 su(mock 显示 ^C),无新增授权;
  *  ⑥ 多账号:切换账号选择已保存的 ops → 自动用其 suPassword(不弹框)并切到 ops。
  * 运行: node verify-su-root.js(需 9360/2244 空闲;mock su 密码默认 root123)
  */
@@ -130,17 +130,34 @@ const termText = async (c, sid) => {
     const modalClosed = await ev(c, `document.getElementById('prompt-modal').classList.contains('hidden')`);
     if (modalClosed) ok('确认后密码框已关闭'); else bad('密码框未关闭');
 
-    // ⑤ 再次切换后点「取消」→ Ctrl+C 中止,无新增授权
+    // ④b 已自动保存 root 密码 → 再次切换直接自动发送,不弹框
     const grantCntBefore = (mockLog.join('\n').match(/\[SU\] 密码正确/g) || []).length;
     await ev(c, `switchToRoot('${sid}'); true`);
     await sleep(300);
+    const modalOpenAuto = await ev(c, `!document.getElementById('prompt-modal').classList.contains('hidden')`);
+    let grantAuto = grantCntBefore;
+    for (let i = 0; i < 20; i++) {
+      grantAuto = (mockLog.join('\n').match(/\[SU\] 密码正确/g) || []).length;
+      if (grantAuto > grantCntBefore) break;
+      await sleep(200);
+    }
+    if (grantAuto > grantCntBefore && !modalOpenAuto) ok('再次切换 root:自动使用已保存密码,未弹框'); else bad(`未自动切换(授权 ${grantCntBefore}→${grantAuto},modal=${modalOpenAuto})`);
+
+    // ⑤ 清掉已保存密码后再次切换弹框,点「取消」→ Ctrl+C 中止,无新增授权
+    const suId = await ev(c, `state.sessions.find(x=>x.name==='srvA').id`);
+    await ev(c, `window.api.updateSession(${suId}, { suPassword: '' })`);
+    await ev(c, `(function(){ const t=state.tabs.get('${sid}'); t.session.su_password=''; t.suPwCache={}; t.suAutoPw=null; t.suAutoPassSent=false; t.suArmedByMenu=false; t.suPending=false; return true; })()`);
+    const grantCntBefore2 = (mockLog.join('\n').match(/\[SU\] 密码正确/g) || []).length;
+    await ev(c, `switchToRoot('${sid}'); true`);
+    await sleep(300);
+    const modalOpenCancel = await ev(c, `!document.getElementById('prompt-modal').classList.contains('hidden')`);
     await ev(c, `document.getElementById('prompt-cancel').click(); true`);
     await sleep(400);
-    const grantCntAfter = (mockLog.join('\n').match(/\[SU\] 密码正确/g) || []).length;
+    const grantCntAfter2 = (mockLog.join('\n').match(/\[SU\] 密码正确/g) || []).length;
     const bufAbort = await termText(c, sid);
-    if (grantCntAfter === grantCntBefore && /\^C/.test(bufAbort)) ok('取消后发送 Ctrl+C 中止 su,无新增授权'); else bad(`取消未中止:授权 ${grantCntBefore}→${grantCntAfter}`, (bufAbort.slice(-60) || ''));
+    if (modalOpenCancel && grantCntAfter2 === grantCntBefore2 && /\^C/.test(bufAbort)) ok('取消后发送 Ctrl+C 中止 su,无新增授权'); else bad(`取消未中止(modal=${modalOpenCancel}):授权 ${grantCntBefore2}→${grantCntAfter2}`, (bufAbort.slice(-60) || ''));
     const suPending3 = await ev(c, `state.tabs.get('${sid}').suPending`);
-    if (suPending3 !== true) ok('取消后 suPending 已复位'); else bad('取消后 suPending 未复位');
+    if (suPending3 === false) ok('取消后 suPending 已复位'); else bad('取消后 suPending 未复位', suPending3);
 
 
     // ⑥ 多账号:从「切换账号(su)」选择已保存的 ops → 用账号自己的 suPassword 自动切换

@@ -597,6 +597,64 @@ ipcMain.handle('bastion:restore', async () => {
   }
 });
 
+// 临时会话(堡垒机资产/快捷连接)的 su 密码:这些会话不在 SQLite sessions 表里,
+// 按「资产身份 key」加密存到数据目录 su-passwords.json(与密码同用 safeStorage: enc:v1:),
+// 重启/重连后由渲染层在连接时读回 session.su_password,下次切换直接自动使用。
+const suPwFile = () => path.join(appLock.lockDir(), 'su-passwords.json');
+function suPwLoad() {
+  try {
+    const p = suPwFile();
+    if (!fs.existsSync(p)) return {};
+    const obj = JSON.parse(fs.readFileSync(p, 'utf8'));
+    return (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : {};
+  } catch { return {}; }
+}
+function suPwSave(map) {
+  const p = suPwFile();
+  fsUtil.atomicWriteFileSync(p, JSON.stringify(map || {}), { encoding: 'utf8' });
+  try { fs.chmodSync(p, 0o600); } catch { /* Windows 不支持 POSIX 权限位,忽略 */ }
+}
+ipcMain.handle('suPw:get', async (_e, key) => {
+  try {
+    if (!key) return { ok: true, password: '' };
+    const map = suPwLoad();
+    const v = map[String(key)];
+    if (!v) return { ok: true, password: '' };
+    const password = crypto.decrypt(v);
+    if (!password && String(v).startsWith('enc:v1:')) {
+      return { ok: false, error: '本机无法解密已保存的 su 密码', password: '' };
+    }
+    return { ok: true, password };
+  } catch (err) {
+    return { ok: false, error: err.message, password: '' };
+  }
+});
+ipcMain.handle('suPw:set', async (_e, key, password) => {
+  try {
+    if (!key) return { ok: false, error: '缺少会话标识' };
+    if (!password) return { ok: false, error: '密码不能为空' };
+    const map = suPwLoad();
+    map[String(key)] = crypto.encrypt(String(password));
+    suPwSave(map);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+ipcMain.handle('suPw:delete', async (_e, key) => {
+  try {
+    if (!key) return { ok: true };
+    const map = suPwLoad();
+    if (Object.prototype.hasOwnProperty.call(map, String(key))) {
+      delete map[String(key)];
+      suPwSave(map);
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
 // 清除指定 origin 的登录态 cookie(左侧退出登录/删除时,同步退出右侧 webview 里的堡垒机网页)
 // 注意:堡垒机 webview 用 partition="persist:bastion",cookie 存在该 partition,不是 defaultSession。
 ipcMain.handle('jms:webLogout', async (_e, { origin }) => {

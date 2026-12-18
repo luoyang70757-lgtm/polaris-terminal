@@ -1781,8 +1781,8 @@ function recordRecent(sessionId) {
 
 // 导出会话到 Excel(.xlsx):导出前必须单独设置「导出密码」,文件用该密码加密(ECMA-376 Agile)。
 // 密码与 App 解锁密码无关、不落盘;Excel/WPS 打开或导回 Polaris 都要输入它。
-function exportSessionsToXlsx(data) {
-  promptFilePwd('set', { type: 'export', data }, `将导出 ${data.length} 个会话。`);
+function exportSessionsToXlsx(data, defaultName) {
+  promptFilePwd('set', { type: 'export', data, defaultName }, `将导出 ${data.length} 个会话。`);
 }
 
 // 导出会话:选中分组→导该分组(含子分组);否则 勾选 > 搜索 > 全部(与选择逻辑同步)
@@ -1790,9 +1790,12 @@ async function exportSessions() {
   const checked = selectedSessions(); // 复选框勾选的会话
   const filter = (els.inputSessionSearch.value || '').trim();
   let rows;
+  let defaultName = '';
   if (state.activeGroupId != null) {
+    const g = state.groups.find((x) => Number(x.id) === Number(state.activeGroupId));
     const ids = new Set(collectGroupAndDescendants(Number(state.activeGroupId)));
     rows = state.sessions.filter((s) => ids.has(Number(s.group_id)));
+    defaultName = g ? g.name : '';
   } else if (checked.length) {
     rows = checked;
   } else if (filter) {
@@ -1804,7 +1807,7 @@ async function exportSessions() {
   exportSessionsToXlsx(rows.map((s) => ({
     name: s.name, host: s.host, port: s.port, username: s.username,
     password: s.password || '', group: s.group_name || '默认分组',
-  })));
+  })), defaultName);
 }
 
 // 导出指定分组的全部会话(分组右键菜单"导出此分组")
@@ -1815,7 +1818,7 @@ async function exportGroup(gid, groupName) {
   exportSessionsToXlsx(rows.map((s) => ({
     name: s.name, host: s.host, port: s.port, username: s.username,
     password: s.password || '', group: groupName || '默认分组',
-  })));
+  })), groupName);
 }
 
 // 搜索词是完整 IP 地址(4 段点分十进制)→ 对主机 IP 精确匹配,避免子串误伤(搜 1.10 命中 1.100)
@@ -4495,7 +4498,7 @@ async function confirmFilePwd() {
   if (!action) { closeFilePwd(); return; }
   if (action.type === 'export') {
     closeFilePwd(); // 关闭后再拉起原生保存框(避免密码框被对话框抢焦点的问题)
-    const res = await window.api.exportSessions(action.data, p1);
+    const res = await window.api.exportSessions(action.data, p1, action.defaultName);
     if (res && res.ok) {
       setStatus(`已导出 ${res.count} 个会话(密码加密) → ${res.path}`, 'var(--green)');
     } else if (res && !res.canceled) {
@@ -9534,6 +9537,27 @@ async function connectToServer(session, opts) {
   const account = await resolveConnectAccount(session, opts, defaultCreds, background);
   if (!account) { setStatus('已取消连接', 'var(--text-dim)'); return; }
   session = applyAccountToSession(session, account);
+  // 临时会话(堡垒机资产 / 快捷连接)不会写入 SQLite sessions 表 → su/root 密码按资产身份
+  // 存在本机加密的 su-passwords.json;连接时回填到 session.su_password 与其他账号 suPassword。
+  if (isTempSessionId(session.id)) {
+    session.__suKey = suPwLocalKey(session);
+    if (!session.su_password && session.__suKey && window.api.suPwGet) {
+      try {
+        const r = await window.api.suPwGet(session.__suKey);
+        if (r && r.ok && r.password) session.su_password = r.password;
+      } catch { /* 读取失败按未保存处理 */ }
+    }
+    const users = [...new Set(normalizeAccounts(session.accounts).map((a) => String(a.username || '').trim()).filter((u) => u && u !== 'root'))];
+    if (session.__suKey && users.length) {
+      session.__suExtra = {};
+      for (const u of users) {
+        try {
+          const r = await window.api.suPwGet(suAccountKey(session.__suKey, u));
+          if (r && r.ok && r.password) session.__suExtra[u] = r.password;
+        } catch { /* 读取失败按未保存处理 */ }
+      }
+    }
+  }
   const sessionId = `sess-${++sessionSeq}`;
   const title = session.name; // 标签只显示名称,去掉 username@host,更紧凑
 
@@ -11074,7 +11098,14 @@ function connectedTabForSu(sessionId, action) {
   return tab;
 }
 function suTargetsForTab(tab) {
-  return suTargetOptions(tab.session || {}, tab.defaultCreds, tab.activeAccountId);
+  const opts = suTargetOptions(tab.session || {}, tab.defaultCreds, tab.activeAccountId);
+  const extra = tab.session && tab.session.__suExtra;
+  if (extra) {
+    for (const o of opts) {
+      if (!o.isRoot && !o.suPassword && extra[o.username]) o.suPassword = extra[o.username];
+    }
+  }
+  return opts;
 }
 function startSuPendingTimeout(tab) {
   if (tab.suPendingTimer) clearTimeout(tab.suPendingTimer);
@@ -11093,15 +11124,14 @@ function promptSuPassword(tab, target, cmd, note) {
   setStatus(`已发送 ${cmd},请输入 ${username} 的密码`, 'var(--accent)');
   showPrompt({
     title: isRoot ? '切换 root（su - root）' : `切换账号（su - ${username}）`,
-    label: `${username} 密码${note ? `（${note}）` : ''}（可直接 Ctrl/Cmd+V 粘贴,或点「📋 粘贴」）`,
+    label: `${username} 密码${note ? `（${note}）` : ''}（可直接 Ctrl/Cmd+V 粘贴,或点「📋 粘贴」;确认后自动保存）`,
     password: true,
-    rememberLabel: isRoot ? '记住到本会话（下次一键自动切换）' : '记住到本会话（下次切换自动使用）',
-    onOk: (pw, remember) => {
+    onOk: (pw) => {
       tab.suPending = false;
       tab.suArmedByMenu = false;
       if (tab.suPendingTimer) { clearTimeout(tab.suPendingTimer); tab.suPendingTimer = null; }
       if (pw) window.api.sshWrite(targetId, pw + '\r', { noLog: true }); // 密码不进会话日志/录制
-      if (remember && pw) rememberSuPassword(tab, target, pw);
+      if (pw) rememberSuPassword(tab, target, pw); // 输入的密码自动持久保存(不再需要勾选记住)
     },
     onCancel: () => {
       tab.suPending = false;
@@ -11163,8 +11193,8 @@ function switchAccountViaSu(sessionId) {
   }
   pickSuTarget(tab, options).then((target) => { if (target) switchToUser(tab.sessionId, target); });
 }
-// 勾选"记住"后:root 写会话级 su_password;其他账号写自己的 suPassword(加密 accounts 列)。
-// 同时清掉该用户的失败计数(用户刚重新确认过密码,允许下一轮自动切换)。
+// 用户确认 su 密码后自动调用:root 写会话级 su_password;其他账号写自己的 suPassword(加密 accounts 列),
+// 临时会话则落到本机加密的 su-passwords.json。同时清掉该用户的失败计数(允许下一轮自动切换)。
 function rememberSuPassword(tab, target, pw) {
   const username = target.username;
   if (!tab.suPwCache) tab.suPwCache = {};
@@ -11186,20 +11216,79 @@ function rememberSuPassword(tab, target, pw) {
 // 把某个账号的 su 密码保存到 sessions.accounts(主进程加密 accounts 列)。
 async function saveAccountSuPassword(tab, target, pw) {
   const session = tab.session || {};
-  const list = normalizeAccounts(session.accounts).map((a) => a.id === target.sourceAccountId ? { ...a, suPassword: pw } : a);
-  const res = await window.api.updateSession(session.id, { accounts: list });
-  if (!res || !res.ok) { alert(`保存 ${target.username} 的 su 密码失败: ${(res && res.error) || '未知错误'}`); return; }
-  session.accounts = list;
-  setStatus(`已保存 ${target.username} 的 su 密码,下次切换将自动使用`, 'var(--green)');
+  if (!isTempSessionId(session.id)) {
+    const list = normalizeAccounts(session.accounts).map((a) => a.id === target.sourceAccountId ? { ...a, suPassword: pw } : a);
+    const res = await window.api.updateSession(session.id, { accounts: list });
+    if (res && res.ok) {
+      session.accounts = list;
+      setStatus(`已保存 ${target.username} 的 su 密码,下次切换将自动使用`, 'var(--green)');
+      return;
+    }
+    if (!res || res.error !== '会话不存在') {
+      alert(`保存 ${target.username} 的 su 密码失败: ${(res && res.error) || '未知错误'}`);
+      return;
+    }
+  }
+  // 临时会话(或会话已在库里被删):按资产身份 + 目标用户名存到本机加密文件
+  const baseKey = session.__suKey || suPwLocalKey(session);
+  const key = baseKey ? suAccountKey(baseKey, target.username) : '';
+  if (!key) { alert(`保存 ${target.username} 的 su 密码失败: 无法识别该会话`); return; }
+  const r = await window.api.suPwSet(key, pw);
+  if (!r || !r.ok) { alert(`保存 ${target.username} 的 su 密码失败: ${(r && r.error) || '未知错误'}`); return; }
+  session.__suKey = baseKey;
+  session.__suExtra = session.__suExtra || {};
+  session.__suExtra[target.username] = pw;
+  setStatus(`已保存 ${target.username} 的 su 密码(本机加密),下次切换将自动使用`, 'var(--green)');
 }
-// 把 root 密码保存到会话(勾选"记住"后调用):只写 su_password 一个字段,
+// 临时会话判断:堡垒机资产打开的会话 id 是 bastion-N / jms-N,快捷连接没有 id ——
+// 都不在 SQLite sessions 表里,不能走 sessions:update(会报「会话不存在」)。
+function isTempSessionId(id) {
+  const s = String(id == null ? '' : id);
+  return !s || /^(bastion|jms)-\d+$/.test(s);
+}
+// 临时会话的 su 密码本地存储 key:按资产身份而不是本次连接的临时 id,
+// 这样关掉标签/重启应用后再次连同一台资产仍能取回。
+function suPwLocalKey(session) {
+  if (!session) return '';
+  if (session.jmsKey) return `jms|${session.jmsKey}`; // saved-<connId>|<资产地址>|<账号>
+  if (session.h3c && session.h3c.dev) {
+    return `h3c|${session.h3c.baseUrl || ''}|${session.h3c.dev}|${session.username || session.h3c.account || ''}`;
+  }
+  if (session.bastionKey) return `h3c|${session.bastionKey}|${session.username || ''}`;
+  const host = session.displayHost || session.host || '';
+  const port = session.displayPort || session.port || 22;
+  return `ssh|${session.username || ''}@${host}:${port}`;
+}
+function suAccountKey(baseKey, username) {
+  return `${baseKey}|user:${String(username || '')}`;
+}
+// 把 root 密码持久保存(切换 root 确认密码后自动调用):
+// - 普通会话:只写 root 密码走 updateSession(主进程加密 su_password 入库);
+// - 临时会话(不存在于 sessions 表):走 suPwSet 加密存本地 su-passwords.json;
 // session 可能带着"当前选中的账号"(tab.session 是连接用的副本),整行回写会把默认账号覆盖掉。
 async function saveSuPassword(session, pw, tab) {
-  const res = await window.api.updateSession(session.id, { suPassword: pw });
-  if (!res.ok) { alert(`保存 root 密码失败: ${res.error}`); return; }
+  if (!session) return;
+  if (!isTempSessionId(session.id)) {
+    // 只写 root 密码:session 可能带着"当前选中的账号"(tab.session 是连接用的副本),
+    // 整行回写会把默认账号的 username/password 覆盖成那个账号 → 数据层「给了才改」正好避免这个坑。
+    const res = await window.api.updateSession(session.id, { suPassword: pw });
+    if (res.ok) {
+      session.su_password = pw; // 同步内存,下次切换直接用
+      if (tab) tab.session.su_password = pw;
+      setStatus('已保存 root 密码,下次切换将自动使用', 'var(--green)');
+      return;
+    }
+    // 兼容:会话列表里看似有 id 但库里已被删的记录 → 落到本地 key 存储,不再弹「会话不存在」
+    if (res.error !== '会话不存在') { alert(`保存 root 密码失败: ${res.error}`); return; }
+  }
+  const key = session.__suKey || suPwLocalKey(session);
+  if (!key) { alert('保存 root 密码失败: 无法识别该会话'); return; }
+  const r = await window.api.suPwSet(key, pw);
+  if (!r || !r.ok) { alert(`保存 root 密码失败: ${(r && r.error) || '未知错误'}`); return; }
+  session.__suKey = key;
   session.su_password = pw; // 同步内存,下次切换直接用
   if (tab) tab.session.su_password = pw;
-  setStatus('已保存 root 密码,下次切换将自动使用', 'var(--green)');
+  setStatus('已保存 root 密码(本机加密),下次切换将自动使用', 'var(--green)');
 }
 
 // =====================================================================
