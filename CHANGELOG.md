@@ -1,5 +1,11 @@
 # 更新日志
 
+## v1.0.9（2026-12-18）
+
+**回归修复 + mock/健壮性优化** —— mock 假 shell 现在会回应连接后的 OSC-0 字符集探针（模拟真实 shell 的 `printf`），连接初始化不再等满 3s 兜底、终端不再长时间被「正在连接…」遮住；同时修复 Telnet `DO SGA` 协商方向错误（应回 `WILL SGA`）、日志导出重复「数据目录」标签、原子写临时文件未带 0600 权限、知识库文档写入非原子、测试超时时 detached Electron 孤儿导致后续用例级联失败等。详见 [`docs/release-v1.0.9.md`](docs/release-v1.0.9.md)。
+
+回归：`node run-verify.js --pure` 16/16 脚本 548 断言；`node run-verify.js --e2e` 75/75 脚本 842 断言（Electron 43.9.2）。
+
 ## v1.0.8（2026-12-18）
 
 **修复堡垒机/临时会话保存 root 密码报「会话不存在」+ su/root 密码确认即自动持久保存** —— 堡垒机资产与快捷连接的临时会话 id 不在 SQLite `sessions` 表里，之前保存 root 密码走 `sessions:update` 必然失败；现在临时会话改存本机加密的 `su-passwords.json`（按资产身份记账，`safeStorage` `enc:v1:` 加密，权限 0600），普通会话仍写 `sessions` 加密列，重连/重启后自动回填并直接切换。密码框去掉「记住到本会话」勾选框，确认即保存；另放宽 `Password for <user>:` 提示识别，并让单分组导出默认用清洗后的分组名作文件名。详见 [`docs/release-v1.0.8.md`](docs/release-v1.0.8.md)。
