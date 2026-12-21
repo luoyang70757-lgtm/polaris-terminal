@@ -40,7 +40,7 @@ if (!m) {
   const block = m[1];
   try {
     api = new Function(block + `
-    return { AUTO_PW_MAX_SENDS, AUTO_PW_MAX_FAILS, SU_MAX_FAILS, promptOwnerIsSu, authFailedText, authFailScope, autoFillVerdict, suAutoVerdict, autoFillSkipHint, suSkipHint };`)();
+    return { AUTO_PW_MAX_SENDS, AUTO_PW_MAX_FAILS, SU_MAX_FAILS, promptOwnerIsSu, isPasswordPromptTail, authFailedText, authFailScope, autoFillVerdict, suAutoVerdict, autoFillSkipHint, suSkipHint };`)();
     ok('AUTO-PASSWORD-GUARD 区块可独立 eval（纯逻辑，不依赖 window/state/document）');
   } catch (e) {
     bad('AUTO-PASSWORD-GUARD 区块 eval 失败', e.message);
@@ -63,7 +63,8 @@ if (api) {
 
   // ③ 认证失败文案识别（现场真实输出 + 常见变体）
   const failYes = ['su: Authentication failure', 'Sorry, try again.', 'Permission denied, please try again.',
-    'incorrect password', 'Authentication token manipulation error', 'Too many authentication failures'];
+    'incorrect password', 'Authentication token manipulation error', 'Too many authentication failures',
+    'su: 拒绝权限', 'su: 鉴定故障', '认证失败', '密码不正确'];
   const failNo = ['Last login: Fri Nov 21 13:48:47', 'password changed successfully', '', 'Password: ', 'root@host:~#'];
   let fy = true;
   for (const s of failYes) if (!api.authFailedText(s)) { fy = false; bad(`authFailedText(${JSON.stringify(s)}) 应为 true`); }
@@ -71,6 +72,17 @@ if (api) {
   let fn = true;
   for (const s of failNo) if (api.authFailedText(s)) { fn = false; bad(`authFailedText(${JSON.stringify(s)}) 应为 false（提示本身不是失败）`); }
   if (fn) ok(`非失败文案：${failNo.length} 种（登录 banner / 成功提示 / 空串）都不误判`);
+
+  // ③b 密码提示识别(中文 locale 的 su/sudo 输出「密码：」;现场 Windows 版连中文 Linux 目标机 su - root 就是它)
+  const promptYes = ['Password: ', 'password:', 'Passwd:', 'Password for root:', '密码：', '密码:', '口令：',
+    '[sudo] manager 的密码：', '请输入密码：', 'su - root\r\n密码：', 'su: 密码:'];
+  const promptNo = ['Last login: Fri Nov 21 13:48:47', 'root@host:~# ', 'Password: wrong', '', '修改密码：成功'];
+  let py = true;
+  for (const s of promptYes) if (!api.isPasswordPromptTail(s)) { py = false; bad(`isPasswordPromptTail(${JSON.stringify(s)}) 应为 true`); }
+  if (py) ok(`密码提示识别：${promptYes.length} 种（英文 Password: + 中文「密码：」「口令：」「sudo 的密码：」）全部命中`);
+  let pn = true;
+  for (const s of promptNo) if (api.isPasswordPromptTail(s)) { pn = false; bad(`isPasswordPromptTail(${JSON.stringify(s)}) 应为 false（不是提示结尾）`); }
+  if (pn) ok(`非提示结尾：${promptNo.length} 种（banner/提示符/空串）都不误判`);
 
   // ④ 发送判定：su / 熔断 / 次数上限 / 正常
   const v1 = api.autoFillVerdict({ lastCmd: 'su - root' });
@@ -93,6 +105,7 @@ if (api) {
   else bad('su 侧熔断判定不对', { s1, s2, s3 });
   // 失败文案要分得清是谁的密码错了:su 的错不能把登录密码的自动填充也熔断
   const sc = [['su: Authentication failure', 'su'], ['# su: Authentication failure', 'su'],
+    ['su: 拒绝权限', 'su'], ['su: 鉴定故障', 'su'],
     ['Authentication failure', 'other'], ['Sorry, try again.', 'other'], ['Last login: Fri', 'none'], ['', 'none']];
   let scOk = true;
   for (const [txt, want] of sc) if (api.authFailScope(txt) !== want) { scOk = false; bad(`authFailScope(${JSON.stringify(txt)}) 应为 ${want}`, api.authFailScope(txt)); }

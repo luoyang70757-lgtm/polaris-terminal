@@ -148,8 +148,9 @@ function createFakeShell(stream, session, audit) {
         // su [- root] / su - ops:第一个非选项参数是目标用户;没给就是 root
         const targetArg = args.find((a) => a && !a.startsWith('-')) || 'root';
         suTarget = targetArg.replace(/^['"]|['"]$/g, '');
-        suWait = true; // 转入密码等待:真实 su - root 打印 "Password: "
-        out(C.yellow + 'Password: ' + C.reset);
+        suWait = true; // 转入密码等待:真实 su - root 打印 "Password: "(中文 locale 下是「密码：」)
+        // MOCK_SU_PROMPT 可改提示文案(如 MOCK_SU_PROMPT='密码：' 回归中文 locale)
+        out(C.yellow + (process.env.MOCK_SU_PROMPT || 'Password: ') + C.reset);
         break;
       }
       case 'ssh': {

@@ -12679,14 +12679,26 @@ const SU_MAX_FAILS = 2; // 某个用户的 su 密码被拒几次就不再自动�
 // `sudo su -`、`sudo -u root /bin/su -` 都算 su 语境(取 sudo 后最多 3 个词/选项作前缀);
 // `sudo -i` / `sudo apt update` 不算 —— 那些提示要的是**当前用户的密码**(登录密码),不是 root 密码。
 const SU_PROMPT_RE = /^\s*(?:sudo\s+(?:-\S+\s+|\S+\s+){0,3})?(?:\S*\/)?su(?:\s|$)/;
-const AUTH_FAIL_RE = /(?:authentication failure|sorry, try again|incorrect password|permission denied|authentication token (?:manipulation|failure))/i;
-// su 自己的失败文案(shadow-utils)。分得开才知道该扣哪个计数器:把 su 的失败算到登录密码头上,
+const AUTH_FAIL_RE = /(?:authentication failure|sorry, try again|incorrect password|permission denied|authentication token (?:manipulation|failure)|鉴定故障|认证失败|拒绝权限|密码不正确|密码错误)/i;
+// su 自己的失败文案(shadow-utils / 中文 locale)。分得开才知道该扣哪个计数器:把 su 的失败算到登录密码头上,
 // 会把本来正常的自动填充场景(设备/网关二次认证)一起熔断掉。
-const SU_FAIL_RE = /(?:^|[\s>#\]\$])su:\s*(?:authentication failure|incorrect password|permission denied)/i;
+const SU_FAIL_RE = /(?:^|[\s>#\]\$])su:\s*(?:authentication failure|incorrect password|permission denied|鉴定故障|认证失败|拒绝权限|密码不正确|密码错误)/i;
 function promptOwnerIsSu(cmd) {
   const s = String(cmd == null ? '' : cmd);
   if (!s) return false;
   return SU_PROMPT_RE.test(s);
+}
+// 终端输出尾部是不是「密码提示」。英文之外必须认中文 locale:
+// 用户现场(Windows 版 + 中文 Linux 目标机)su - root 输出的是「密码：」(不是 Password:),
+// 旧正则只认 [Pp]assword/[Pp]asswd → 已保存 root 密码永远不自动发送,5s 后 SUAUTO 解除抑制,
+// 用户只能手动往终端粘贴密码(也不会触发「确认后自动保存」),表现为 root 密码"还是没保存"。
+function isPasswordPromptTail(text) {
+  const s = String(text == null ? '' : text);
+  // 英文: Password: / Passwd: / Passphrase: / Password for user:
+  if (/(?:^|[^\w])(?:[Pp]assword|[Pp]asswd|[Pp]assphrase)\s*(?:for\s+\S+)?\s*[:：]\s*$/.test(s)) return true;
+  // 中文/sudo 本地化提示:「密码：」「口令：」「[sudo] manager 的密码：」「请输入密码:」
+  if (/(?:密码|口令)\s*[:：]\s*$/.test(s)) return true;
+  return false;
 }
 function authFailedText(text) {
   return AUTH_FAIL_RE.test(String(text == null ? '' : text));
@@ -12777,7 +12789,7 @@ window.api.onSshData((sessionId, data) => {
     if (raw) {
       // 剥 ANSI 转义(颜色/光标)+ 回车,避免打断"以 password: 结尾"的匹配
       t.autoPwBuf = ((t.autoPwBuf || '') + raw.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').replace(/\r/g, '')).slice(-120);
-      const promptEnd = /(?:^|[^\w])(?:[Pp]assword|[Pp]asswd)\s*(?:for\s+\S+)?\s*[:：]\s*$/.test(t.autoPwBuf);
+      const promptEnd = isPasswordPromptTail(t.autoPwBuf);
       if (promptEnd && !t.autoPwSent) {
         t.autoPwSent = true; // 同一提示分块到达时只发一次
         const verdict = autoFillVerdict({ blocked: t.autoPwBlocked, sends: t.autoPwSends, lastCmd: t.lastCmd });
@@ -12819,7 +12831,7 @@ window.api.onSshData((sessionId, data) => {
     const raw = decodePromptChunk();
     if (raw) {
       t.suAutoBuf = ((t.suAutoBuf || '') + raw.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').replace(/\r/g, '')).slice(-120);
-      if (/(?:^|[^\w])(?:[Pp]assword|[Pp]asswd)\s*(?:for\s+\S+)?\s*[:：]\s*$/.test(t.suAutoBuf)) {
+      if (isPasswordPromptTail(t.suAutoBuf)) {
         // 先取快照再改状态:下面要知道"这次是被菜单置位的还是刚手敲 su"。
         const byMenu = !!t.suArmedByMenu;
         const suCtx = byMenu || promptOwnerIsSu(t.lastCmd);
@@ -12859,7 +12871,7 @@ window.api.onSshData((sessionId, data) => {
       .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '')           // CSI(颜色/光标)
       .replace(/\r/g, '');
     t.outTail = ((t.outTail || '') + plain).slice(-200);
-    t.atPasswordPrompt = /(?:^|[^\w])(?:[Pp]assword|[Pp]asswd|[Pp]assphrase)\s*(?:for\s+\S+)?\s*[:：]\s*$/.test(t.outTail);
+    t.atPasswordPrompt = isPasswordPromptTail(t.outTail);
     // 服务端明确拒绝过密码(authentication failure / sorry, try again …)→ 计数,到顶就熔断。
     // 现场日志里同一台机连发 5 次错密码,再刷下去就是 pam_faillock 锁号(锁 15 分钟,还得等)。
     // su 的失败按目标账号扣分(suFailsByUser;root 双写旧 suFails),不影响登录密码的自动填充。
