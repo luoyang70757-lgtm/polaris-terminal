@@ -1,29 +1,25 @@
-## Polaris v1.0.11
+# Polaris v1.0.11（2026-12-21）
 
-### 修「AI 功能用不了」
+本版修复 **中文 Linux 目标机上 `su - root` 不自动使用已保存 root 密码** 的问题。Windows 版仍为**便携版**（免安装，每次启动自解压）。
 
-填了 API Key 也发不出消息，其实是**配置项缺失时被静默兜底**惹的祸：
+## 修复：中文密码提示「密码：」导致 su 自动发送失效
 
-- 新加的厂商「接口地址」留空 → 请求被悄悄发到官方 `https://api.anthropic.com/v1/messages`，界面只回你一句 `HTTP 401 / 404`；
-- 模型下拉为空 → 静默拿 `claude-sonnet-5` 去请求 DeepSeek，直接 `HTTP 400: model not supported`。
+- **现场日志**：点击「切换 root（su - root）」后收到 `su - root\r\n密码：`（9 字节 UTF-8 的 `密码：`），但应用只打印了
+  `SUAUTO sess-2 5s 内没等到 su 的密码提示 → 已解除抑制`，随后用户只能手动在终端右键「📥 粘贴」输入密码。
+- **根因**：中文 locale 的 Linux 上 `su` / `sudo` 的密码提示被本地化为「密码：」「口令：」等，而程序里的提示正则只认英文
+  `Password:` / `Passwd:` / `Passphrase:`。于是：
+  1. 已保存 root 密码时不会自动发送，5 秒后 `SUAUTO` 解除抑制；
+  2. 用户手动粘贴密码不经过「确认后自动保存」弹窗，密码也不会被保存；
+  3. 中文提示未被识别为密码提示，粘贴的密码还可能被调试日志以 `SEND` 明文记录。
+- **修复**：
+  - `AUTO-PASSWORD-GUARD` 区块新增纯函数 `isPasswordPromptTail()`：识别英文 `Password:/Passwd:/Passphrase:`（含 `for user`）以及中文「密码：」「口令：」「[sudo] manager 的密码：」「请输入密码：」；
+  - `AUTOFILL`、`SUAUTO`、`atPasswordPrompt` 三处统一改用该函数；
+  - `AUTH_FAIL_RE` / `SU_FAIL_RE` 补中文失败文案（鉴定故障 / 认证失败 / 拒绝权限 / 密码不正确 / 密码错误），中文环境下的密码错误也能正确熔断并归属到 su 目标账号；
+  - `mock/fake-shell.js` 新增 `MOCK_SU_PROMPT` 环境变量（可设为 `密码：`）；新增 `verify-su-prompt-cn.js` e2e 回归。
 
-现在：
+## 回归
 
-- **发消息前先校验**：地址/模型没配就直接告诉你「去 ⚙ 填接口地址 / 选模型」，并自动把配置面板弹出来，不再发无效请求；
-- **⚙ 新增「快速模板」**：DeepSeek / OpenAI / 通义千问（DashScope）/ 智谱 GLM / Moonshot Kimi / Anthropic / OpenRouter，选中即填好接口地址、协议格式、模型名（DeepSeek 模板已实测跑通），你只需粘上 Key 点保存；
-- **「＋ 新增厂商」默认就是能跑通的 DeepSeek 配置**（`https://api.deepseek.com/anthropic` + `deepseek-v4-flash / deepseek-v4-pro`），不再是一张白纸；
-- **错误信息说人话**：401/403 → API Key 无效或没权限；402 → 余额不足或被限流；404 → 接口地址或模型名不对（常见是漏填 `/v1`）；429 → 请求太频繁；5xx → 服务端错误。每条都指向该改哪个输入框。
-
-### 工具栏「调试」移进菜单栏
-
-工具栏少一个按钮，调试入口改到 macOS 菜单栏「调试」（紧跟「帮助」）：
-
-- 终端调试日志（开/关）— ⌘⇧D，快捷键和 ⌘K 命令面板入口都不变
-- ⬇ 下载完整日志…
-- 打开日志目录
-- 清空调试日志
-
-### 回归
-
-- 新增 `verify-ai-config.js`（10 条）：错误码提示映射、新增厂商默认配置、快速模板落盘与复位、地址/模型缺失的可读报错、发送前校验并展开 ⚙、Key 密文入库可解密，另附可选真实 Key 连通性实测（`POLARIS_AI_KEY=sk-…`）。
-- `run-verify --pure` 12/12 脚本 103 断言全绿。
+- `node run-verify.js --pure`：**17/17 脚本、606 条断言**
+- `verify-su-root.js`：**24/24 e2e**（英文 `Password:` 路径无回归）
+- `verify-su-prompt-cn.js`：**7/7 e2e**（中文「密码：」提示下：已保存密码自动发送不弹框、未保存时弹框确认并保存且同步缓存、再次切换自动发送）
+- `verify-autopw-guard.js`：**33/33**（新增中文提示与中文失败文案用例）

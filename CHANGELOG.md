@@ -1,5 +1,11 @@
 # 更新日志
 
+## v1.0.11（2026-12-21）
+
+**修 su - root 在中文 Linux 目标机上仍不自动使用已保存密码** —— 中文 locale 的 `su` 提示是「密码：」而不是 `Password:`，旧提示正则只认英文，已保存 root 密码不自动发送（5s 后 `SUAUTO` 解除抑制），只能手动粘贴且不会触发自动保存。新增 `isPasswordPromptTail()` 统一识别英文与中文「密码：」「口令：」「sudo 的密码：」，并补充中文认证失败文案（鉴定故障/认证失败/拒绝权限/密码错误）；新增 `verify-su-prompt-cn.js` e2e。详见 [`docs/release-v1.0.11.md`](docs/release-v1.0.11.md)。
+
+回归：`--pure` 17/17 脚本 606 断言；`verify-su-root.js` 24/24；`verify-su-prompt-cn.js` 7/7；`verify-autopw-guard.js` 33/33。
+
 ## v1.0.10（2026-12-21）
 
 **修复 su/root 密码保存后被覆盖丢失 + Windows 发布版读取不到已保存密码** —— 保存 root/su 密码后同步 `state.sessions` 缓存（此前关闭标签重连/编辑会话保存会拿旧空值覆盖刚保存的密码），账号编辑行保留私钥口令；Windows `safeStorage` 主密钥（`Local State`）增加启动时备份恢复、提前落盘预热与备份，解密失败不再静默返空，解不开的旧密文不会被空值覆盖并在编辑框提示重新输入。详见 [`docs/release-v1.0.10.md`](docs/release-v1.0.10.md)。
