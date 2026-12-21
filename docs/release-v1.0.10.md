@@ -1,47 +1,33 @@
-# Polaris v1.0.10（2026-11-06）
+# Polaris v1.0.10（2026-12-21）
 
-本版修一个**会把命令吞掉**的输入法问题:中文输入法卡在"假组合"状态后,敲的字符**到不了终端**,只有退格和回车还有反应。
+本版修复**保存的 root/su 密码丢失**与**Windows 发布版读取不到已保存密码**的问题。Windows 版仍为**便携版**（免安装，每次启动自解压）。
 
-## 你遇到过的样子
+## 修复：su / root 密码保存后被覆盖丢失
 
-- 终端里怎么打字都没反应,屏幕上也不显示,像是键盘失灵;
-- 敲退格能删字、回车能换行 —— 说明连接是好的,是**输入被吞了**;
-- 日志里能看到 `KEY 'Process' - kc=229`,但**没有任何数据送到远端**。
+- **根因**：切换 root / 确认 su 密码后，`saveSuPassword()` 只更新了数据库和当前标签的 `tab.session.su_password`，**没有同步会话列表缓存 `state.sessions`**。导致：
+  1. 关闭标签后从左侧列表重新连接，仍用旧的空密码 → 又弹密码框，看起来"没有保存"；
+  2. 打开「编辑会话」看到的是旧的空 root 密码，只要点保存（哪怕只改名称），就会用空值调用 `sessions:update({ suPassword: '' })`，把刚保存的 root 密码从数据库里覆盖清空。
+- **修复**：新增 `syncSessionCache()`，保存 root 密码 / 账号 su 密码成功后同步 `state.sessions`（普通会话）与标签会话内存；多账号的 `accounts[].suPassword` 同步更新。账号编辑行同时保留 `privateKey` / `passphrase`，编辑保存不再顺手清空。
 
-## 原因
+## 修复：Windows 发布版读取不到原来保存的密码
 
-输入法(IME)被系统/ Chromium 卡在"正在组合"的假状态:每个按键都被输入法拦走当成"组合中",终端一个字符都收不到。终端里本来有自救逻辑 —— 连续出现 **3 个**死键就重建输入法会话 —— 但实际打字节奏是「连按两下 → 敲退格 → 再连按两下」,**中间那下退格把计数清零了**,所以永远触发不到阈值,只能一直吞。
-
-## 现在怎么做
-
-1. 每个 `Process/229` 先**等 150ms** 再判定:这 150ms 里只要来了真正的组合事件(`compositionstart`),就说明是正常拼音输入,不打扰你;
-2. 等不到组合事件 ⇒ 确认是死键,**3 秒内累计 2 个**就重建输入法会话(`blur()+focus()`,让 Chromium 重新向系统申请 IME 会话);
-3. 重建时状态栏提示一次「输入法一直处于激活状态,字符键被吞了:请切到英文输入法再输命令」——终端里输命令本来就该用英文输入法;
-4. 两个死键相隔超过 3 秒不累计,不会因为你偶尔误触就把会话炸掉。
-
-## 顺手修掉的隐患
-
-旧实现里"打了个真字符就把死键计数清零"这段逻辑挂在 xterm 的 textarea 的 `keydown` 上,但 xterm 处理完普通按键会 `stopImmediatePropagation`,后注册的监听**根本收不到**(实测只有 `229` 能收到)。也就是说那个清零从来没生效过。现在改用 `term.onData`(真实字符必定触发,它就是送进 SSH 的那条路)。
+- **根因**：Windows 的 Electron `safeStorage` 不使用系统钥匙串，而是生成随机 AES 主密钥，用当前 Windows 用户的 **DPAPI** 加密后存入 `<数据目录>\Local State` 的 `os_crypt.encrypted_key`，再用来加密每个密码（`enc:v1:`）。
+  - 便携版的数据目录是 exe 同目录的 `.Polaris`，`Local State`、`data.bin` 都在这里；同一文件夹升级 exe 时数据仍在。
+  - Chromium 的 `Local State` 写盘有约 10 秒延迟：启动后很快保存密码再崩溃/强杀，密钥可能尚未落盘；下次启动 Chromium 发现没有密钥（或 DPAPI 解不开旧密钥）会**直接生成新密钥并覆盖**，之前所有 `enc:v1:` 密文都解不开。
+  - 把 `.Polaris` 数据拷到别的 Windows 电脑 / 别的 Windows 用户 / 从 macOS 拷来，DPAPI 也解不开（密钥绑定 Windows 用户 + 机器）。
+- **代码层面的放大问题**：`lib/crypto.js` 解密失败时静默返回空串；编辑会话再保存就会把空值写回，把原本还能恢复的 `enc:v1:` 密文永久抹掉。JMS 配置恢复/保存也有同样风险。
+- **修复**：
+  - 新增 `lib/win-key-guard.js`：
+    - 启动最早时（`main.js` 顶层、Chromium 读取 `Local State` 之前）若 `Local State` 缺少 `os_crypt.encrypted_key`，自动从同目录 `os-crypt-key.bak.json` 恢复（保留其他设置；已有不同密钥时标 `conflict` 不覆盖）；
+    - app ready 后提前触发 `safeStorage` 初始化并轮询等待密钥落盘，然后备份密文（备份仍受 DPAPI 保护；已有不同旧备份不覆盖）。
+  - `lib/crypto.js` 新增 `decryptDetailed()` / `isDecryptable()`，解密失败会打 `[crypto] 已保存密码解密失败...` 日志。
+  - `sessions:list` 返回 `decrypt_failed` 字段；编辑弹窗对解不开的字段提示「已保存的密码无法在本机解密(请重新输入)」。
+  - `sessions:update`：解不开的旧密文（`password` / `passphrase` / `suPassword` / `accounts` / `jump`）不会被空值覆盖；JMS 配置恢复时保留原始密文 `__encPassword`，后续保存不会用空串覆盖。
+- **说明**：已经丢失的旧密文无法恢复（除非还能找到原来的 `.Polaris\Local State` 拷回），需要重新输入一次密码；重新输入后会用当前有效密钥保存，新版本开始会维护密钥备份，避免再次发生。
 
 ## 回归
 
-新增 `verify-ime-deadkey.js`(9 条断言,全绿;修复前 6/9):
-
-- 单个死键**不**重建(不误伤正常输入法);
-- 3 秒内 2 个死键 ⇒ 重建会话;
-- 重建后状态栏给出输入法提示;
-- 间隔 > 3 秒的两个死键不累计;
-- 真实组合(拼音)期间不重建、不打断候选窗,组合结束后统计归零;
-- 40ms 内的"2 连发"不漏计(每个死键各自结算);
-- 重建后键盘仍可用、焦点回到终端。
-
-其他回归:`run-verify.js --pure` 12/12 脚本 103 断言;`verify-bufferfocus` 4/4、`verify-line-clear` 6/6、`verify-autolock-input` 17/17、`verify-term-links` 28/28;`verify-space-composition-flush` 维持历史基线 4/6(与本次无关,见 `docs/verify-known-red.md`)。
-
-## 安装包
-
-| 文件 | 说明 |
-|---|---|
-| `Polaris.Setup.1.0.10.exe` | NSIS 安装版(推荐,支持自动更新) |
-| `Polaris.Portable.1.0.10.exe` | portable 免安装版 |
-| `latest.yml` | 自动更新清单 |
-| `Polaris.Setup.1.0.10.exe.blockmap` | 差分下载元数据 |
+- `node run-verify.js --pure`：**17/17 脚本、604 条断言**（新增 `verify-win-key-guard.js` 56 条）。
+- `verify-su-root.js`：**24/24 e2e**（新增：`state.sessions` 缓存同步、编辑弹窗回显、编辑保存后 root/登录/账号 su 密码均保留）。
+- `verify-session-accounts-ui.js`：**38/38 e2e**。
+- `verify-session-modal.js`：**13/13 e2e**。

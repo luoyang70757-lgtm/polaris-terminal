@@ -1,5 +1,11 @@
 # 更新日志
 
+## v1.0.10（2026-12-21）
+
+**修复 su/root 密码保存后被覆盖丢失 + Windows 发布版读取不到已保存密码** —— 保存 root/su 密码后同步 `state.sessions` 缓存（此前关闭标签重连/编辑会话保存会拿旧空值覆盖刚保存的密码），账号编辑行保留私钥口令；Windows `safeStorage` 主密钥（`Local State`）增加启动时备份恢复、提前落盘预热与备份，解密失败不再静默返空，解不开的旧密文不会被空值覆盖并在编辑框提示重新输入。详见 [`docs/release-v1.0.10.md`](docs/release-v1.0.10.md)。
+
+回归：`node run-verify.js --pure` 17/17 脚本 604 断言；`verify-su-root.js` 24/24；`verify-session-accounts-ui.js` 38/38；`verify-session-modal.js` 13/13。
+
 ## v1.0.9（2026-12-18）
 
 **回归修复 + mock/健壮性优化** —— mock 假 shell 现在会回应连接后的 OSC-0 字符集探针（模拟真实 shell 的 `printf`），连接初始化不再等满 3s 兜底、终端不再长时间被「正在连接…」遮住；同时修复 Telnet `DO SGA` 协商方向错误（应回 `WILL SGA`）、日志导出重复「数据目录」标签、原子写临时文件未带 0600 权限、知识库文档写入非原子、测试超时时 detached Electron 孤儿导致后续用例级联失败等。详见 [`docs/release-v1.0.9.md`](docs/release-v1.0.9.md)。
