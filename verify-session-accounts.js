@@ -201,10 +201,10 @@ const html = fs.readFileSync(path.join(__dirname, 'src/index.html'), 'utf8');
 const xlsx = fs.readFileSync(path.join(__dirname, 'lib/sessions-xlsx.js'), 'utf8');
 const has = (src, re, n) => { if (re.test(src)) ok(n); else bad(n); };
 
-has(ipc, /accounts:\s*unpackAccounts\(x\.accounts\)/, 'sessions:list 解密并解析 accounts');
+has(ipc, /unpackAccountsDetailed\(x\.accounts\)[\s\S]*?accounts:\s*accounts\.list/, 'sessions:list 解密并解析 accounts');
 has(ipc, /function packAccounts\(list\)[\s\S]*?crypto\.encrypt\(JSON\.stringify/, 'accounts 整段 encrypt(JSON) 入库');
-has(ipc, /accounts:\s*s\.accounts === undefined \? cur\.accounts : packAccounts\(s\.accounts\)/, 'sessions:update:未传 accounts 保留原值');
-has(ipc, /password:\s*s\.password === undefined \? cur\.password/, 'sessions:update:未传密码保留密文');
+has(ipc, /accounts = s\.accounts === undefined \? cur\.accounts : packAccounts\(s\.accounts\)/, 'sessions:update:未传 accounts 保留原值');
+has(ipc, /password = s\.password === undefined \? cur\.password/, 'sessions:update:未传密码保留密文');
 has(storeSrc, /ensureCol\('sessions', 'accounts'/, 'session-store:ensureCol 幂等补 accounts 列');
 has(storeSrc, /s\.accounts !== undefined \? \(s\.accounts \|\| ''\) : \(cur\.accounts/, 'session-store.update 也按「给了才改」');
 has(rendererSrc, /const account = await resolveConnectAccount\(session, opts, defaultCreds, background\)/, '连接前解析账号(多账号才弹选择框)');

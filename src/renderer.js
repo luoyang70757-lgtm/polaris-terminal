@@ -3939,6 +3939,9 @@ function makeAccountRow(acc) {
   const row = document.createElement('div');
   row.className = 'acct-row';
   row.dataset.id = String(a.id || `acc_${Date.now()}_${++acctRowSeq}`);
+  // 账号级私钥/口令不在弹窗里直接展示,但编辑会话保存时必须原样带回(否则被 normalizeAccounts 丢成空)
+  row.dataset.privateKey = a.privateKey || '';
+  row.dataset.passphrase = a.passphrase || '';
   const label = document.createElement('input');
   label.type = 'text';
   label.className = 'acct-label';
@@ -4021,6 +4024,8 @@ function collectAccountRows() {
     username: (row.querySelector('.acct-username') || {}).value || '',
     password: (row.querySelector('.acct-pw input.acct-password') || row.querySelector('.acct-password') || {}).value || '',
     suPassword: (row.querySelector('.acct-su-password') || {}).value || '',
+    privateKey: row.dataset.privateKey || '',
+    passphrase: row.dataset.passphrase || '',
   })));
 }
 
@@ -4180,6 +4185,13 @@ function openSessionModal(session, presetGroupId) {
   els.fPrivateKey.value = session ? (session.private_key || '') : '';
   els.fPassphrase.value = session ? (session.passphrase || '') : '';
   els.fSuPassword.value = session ? (session.su_password || '') : '';
+  // 解密失败的字段给出明确提示(Windows safeStorage 主密钥变化/数据从其他机器拷来时):
+  // 此时输入框为空,但保存时主进程会保留原密文,不会把还能恢复的密文覆盖成空
+  const decFail = (session && Array.isArray(session.decrypt_failed)) ? session.decrypt_failed : [];
+  els.fPassword.placeholder = decFail.includes('password') ? '已保存的密码无法在本机解密(请重新输入)' : '登录密码';
+  els.fPassphrase.placeholder = decFail.includes('passphrase') ? '已保存的私钥口令无法在本机解密(请重新输入)' : '私钥 passphrase';
+  els.fSuPassword.placeholder = decFail.includes('su_password') ? '已保存的 root 密码无法在本机解密(请重新输入)' : '如 root 的密码(留空则每次切换时输入)';
+  els.fJumpPassword.placeholder = decFail.includes('jump') ? '已保存的跳板密码无法在本机解密(请重新输入)' : '跳板机登录密码';
   renderAccountRows(session ? session.accounts : []);
   const jump = session && session.jump ? session.jump : null;
   els.fJumpHost.value = jump ? (jump.host || '') : '';
@@ -5584,7 +5596,8 @@ function jmsNeedLoginMsg(s) {
 // 落盘前用主进程 safeStorage 加密密码(异步;调用处不 await,持久化是最终一致的)
 async function jmsPersistConfig() {
   const servers = await Promise.all(state.jmsServers.map(async (s) => {
-    let enc = s.password;
+    // 解密失败时保留原密文(存在 __encPassword),避免用空密码把还能恢复的密文覆盖掉
+    let enc = s.password || s.__encPassword || '';
     try { if (enc && !enc.startsWith('enc:v1:')) enc = (await window.api.cryptoEncrypt(enc)).value || enc; } catch { /* 加密失败保留原值 */ }
     return { id: s.id, name: s.name, baseUrl: s.baseUrl, sshHost: s.sshHost, sshPort: s.sshPort, account: s.account, password: enc, loggedOut: !!s.loggedOut };
   }));
@@ -5711,6 +5724,7 @@ function jmsDoSave() {
   if (!/^https?:\/\//i.test(baseUrl)) baseUrl = 'http://' + baseUrl;
   const server = s || { id: `jms-server-${++state.jmsSeq}`, assets: [], token: null, user: null };
   Object.assign(server, { name, baseUrl, sshHost, sshPort, account, password });
+  if (password) delete server.__encPassword; // 用户重新填了密码 → 不再保留旧密文
   if (!state.jmsServers.includes(server)) state.jmsServers.push(server);
   state.jmsActiveId = server.id;
   jmsGuardClearById(server.id); // 用户刚改过账号/密码 → 解除登录熔断，下次自动重登重新给机会
@@ -5740,6 +5754,7 @@ async function jmsDoLogin() {
   if (!sshPort) sshPort = 2222;
   const server = s || { id: `jms-server-${++state.jmsSeq}`, assets: [] };
   Object.assign(server, { name, baseUrl, sshHost, sshPort, account, password });
+  if (password) delete server.__encPassword; // 用户重新填了密码 → 不再保留旧密文
   if (!state.jmsServers.includes(server)) state.jmsServers.push(server);
   state.jmsActiveId = server.id;
   showJmsMsg('');
@@ -6353,8 +6368,18 @@ async function jmsRestore() {
   if (!saved.length) return;
   for (const c of saved) {
     let pw = c.password;
-    try { if (pw && pw.startsWith('enc:v1:')) pw = (await window.api.cryptoDecrypt(pw)).value || ''; } catch { /* 解密失败保留原值 */ }
+    let encFailed = false;
+    try {
+      if (pw && pw.startsWith('enc:v1:')) {
+        const dr = await window.api.cryptoDecrypt(pw);
+        encFailed = !!(dr && dr.ok === false);
+        pw = (dr && dr.value) || '';
+      }
+    } catch { encFailed = true; }
+    // 解密失败(本机 safeStorage 密钥变化/数据来自其他机器)→ 原密文留作 __encPassword,
+    // 任何后续保存都写回原密文而不是空串;用户重新输入新密码后才替换
     const s = { id: c.id || `jms-server-${++state.jmsSeq}`, name: c.name || 'JumpServer', baseUrl: c.baseUrl, sshHost: c.sshHost, sshPort: c.sshPort || 2222, account: c.account, password: pw, token: null, user: null, assets: [], loggedOut: !!c.loggedOut };
+    if (encFailed && c.password) s.__encPassword = c.password;
     state.jmsServers.push(s);
     state.jmsActiveId = state.jmsActiveId || s.id;
   }
@@ -11193,6 +11218,16 @@ function switchAccountViaSu(sessionId) {
   }
   pickSuTarget(tab, options).then((target) => { if (target) switchToUser(tab.sessionId, target); });
 }
+// 把已保存到 DB 的字段同步回会话列表缓存(state.sessions):编辑会话弹窗与新连接都从 state.sessions
+// 取值;不同步会导致:
+//   ① 关闭标签后从列表再次连接仍拿到旧(空)的 root/su 密码 → 每次切 root 都重新弹框;
+//   ② 打开「编辑会话」看到旧的空值,点保存就把刚保存的 root/su 密码覆盖丢失。
+function syncSessionCache(id, patch) {
+  try {
+    const hit = (state.sessions || []).find((x) => x && x.id != null && (x.id === id || String(x.id) === String(id)));
+    if (hit && patch) Object.assign(hit, patch);
+  } catch { /* ignore */ }
+}
 // 用户确认 su 密码后自动调用:root 写会话级 su_password;其他账号写自己的 suPassword(加密 accounts 列),
 // 临时会话则落到本机加密的 su-passwords.json。同时清掉该用户的失败计数(允许下一轮自动切换)。
 function rememberSuPassword(tab, target, pw) {
@@ -11221,6 +11256,8 @@ async function saveAccountSuPassword(tab, target, pw) {
     const res = await window.api.updateSession(session.id, { accounts: list });
     if (res && res.ok) {
       session.accounts = list;
+      if (tab) tab.session.accounts = list;
+      syncSessionCache(session.id, { accounts: list.map((a) => ({ ...a })) });
       setStatus(`已保存 ${target.username} 的 su 密码,下次切换将自动使用`, 'var(--green)');
       return;
     }
@@ -11238,6 +11275,9 @@ async function saveAccountSuPassword(tab, target, pw) {
   session.__suKey = baseKey;
   session.__suExtra = session.__suExtra || {};
   session.__suExtra[target.username] = pw;
+  // 临时会话也同步 accounts 里的 suPassword(下次 suTargetsForTab 直接命中,不再只靠 __suExtra)
+  session.accounts = normalizeAccounts(session.accounts).map((a) => (a.username === target.username ? { ...a, suPassword: pw } : a));
+  if (tab) tab.session.accounts = session.accounts;
   setStatus(`已保存 ${target.username} 的 su 密码(本机加密),下次切换将自动使用`, 'var(--green)');
 }
 // 临时会话判断:堡垒机资产打开的会话 id 是 bastion-N / jms-N,快捷连接没有 id ——
@@ -11275,6 +11315,7 @@ async function saveSuPassword(session, pw, tab) {
     if (res.ok) {
       session.su_password = pw; // 同步内存,下次切换直接用
       if (tab) tab.session.su_password = pw;
+      syncSessionCache(session.id, { su_password: pw }); // 同步列表缓存:重新连接/编辑弹窗都取最新值
       setStatus('已保存 root 密码,下次切换将自动使用', 'var(--green)');
       return;
     }
@@ -11288,6 +11329,7 @@ async function saveSuPassword(session, pw, tab) {
   session.__suKey = key;
   session.su_password = pw; // 同步内存,下次切换直接用
   if (tab) tab.session.su_password = pw;
+  syncSessionCache(session.id, { su_password: pw });
   setStatus('已保存 root 密码(本机加密),下次切换将自动使用', 'var(--green)');
 }
 

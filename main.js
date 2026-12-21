@@ -8,7 +8,7 @@
  *   4. --dev 模式下自动拉起本地 mock SSH 服务器(方便没有真实服务器时测试)
  */
 
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, clipboard, net: electronNet } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, clipboard, net: electronNet, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs'); // 读私钥、写导出文件等
 const net = require('net'); // 堡垒机连通性探测(bastion:probe)
@@ -87,6 +87,22 @@ const __startupT0 = Date.now();
 // Windows 启动慢时直接看这个文件:能区分"portable 解压/杀软扫描"与"主进程/解锁/渲染"哪一段慢。
 const __mark = (label) => __startupLog('[' + (Date.now() - __startupT0) + 'ms] ' + label);
 __mark('main.js 加载开始' + (POLARIS_DATA_DIR ? '(便携版数据目录: ' + POLARIS_DATA_DIR + ')' : ''));
+// Windows:Electron safeStorage 的 DPAPI 主密钥存在 <userData>\Local State。
+// 必须在 Chromium 读取 Local State(PostEarlyInitialization,发生在 main.js 顶层执行完之后)
+// 之前检查:若 Local State 缺 os_crypt.encrypted_key(上次启动 10s 内强杀没来得及落盘/文件丢失)
+// 而我们有备份 → 先把密钥恢复回去,否则 Chromium 会生成新密钥,之前保存的密码全部解不开。
+try {
+  const winKeyGuard = require('./lib/win-key-guard');
+  const r = winKeyGuard.restoreKeyFromBackup(app.getPath('userData'), { platform: process.platform });
+  if (r.action === 'restored') {
+    __startupLog('safeStorage 主密钥已从备份恢复到 Local State');
+    console.log('[KEY] Local State 缺少 os_crypt.encrypted_key,已从备份恢复(safeStorage)');
+  } else if (r.action === 'conflict') {
+    console.warn('[KEY] Local State 的 safeStorage 密钥与备份不一致,保留当前值(备份未覆盖)');
+  } else if (r.action === 'error') {
+    console.warn('[KEY] safeStorage 密钥备份恢复失败(不影响启动):', r.error);
+  }
+} catch (e) { console.warn('[KEY] safeStorage 密钥检查失败(不影响启动):', e && e.message); }
 // V8 编译缓存:把主进程/本地模块的字节码缓存到 userData,第二次启动跳过重复解析。
 // Windows(尤其叠加 Defender)冷启动收益明显;Electron 43 内置 Node 24 支持 enableCompileCache。
 // 必须在 require 业务模块之前调用,否则本次启动已经解析完了。
@@ -522,7 +538,10 @@ sessionIpc.register(ipcMain, {
 // ---------- IPC:JumpServer 资产(堡垒机) ----------
 // 密码加解密(JMS 配置存渲染层 localStorage,落盘前加密,与 SSH 会话密码一致用 safeStorage)
 ipcMain.handle('crypto:encrypt', (_e, text) => ({ ok: true, value: crypto.encrypt(text) }));
-ipcMain.handle('crypto:decrypt', (_e, text) => ({ ok: true, value: crypto.decrypt(text) }));
+ipcMain.handle('crypto:decrypt', (_e, text) => {
+  const d = crypto.decryptDetailed(text);
+  return { ok: d.ok, value: d.value };
+});
 
 // 登录:POST /api/v1/authentication/auth/ → { token, user } 或 { mfaRequired, cookie, choices, challengeUrl }
 ipcMain.handle('jms:login', async (_e, { baseUrl, username, password }) => {
@@ -2598,6 +2617,20 @@ async function unlockApp(password) {
 }
 
 app.whenReady().then(() => {
+  // Windows:提前触发 safeStorage 主密钥生成并等它真正写进 Local State,再备份一份。
+  // Chromium 的 Local State 落盘有 ~10s 延迟;若不提前落盘,用户启动后马上保存密码再强杀,
+  // 密钥没写盘,下次启动会生成新密钥 → 旧密文全部解不开。这里轮询到密钥落盘即备份。
+  try {
+    const winKeyGuard = require('./lib/win-key-guard');
+    winKeyGuard.warmupAndBackupKey({
+      userDataDir: app.getPath('userData'),
+      platform: process.platform,
+      safeStorage,
+      timeoutMs: 15000,
+    }).then((r) => {
+      if (r && r.action && r.action !== 'skip') __mark('safeStorage 密钥备份: ' + r.action);
+    }).catch(() => {});
+  } catch (e) { console.warn('[KEY] safeStorage 密钥预热失败(不影响使用):', e && e.message); }
   // 堡垒机自签名证书放行：必须在**任何 webview/HTTP 请求之前**安装。
   // Electron 的 setCertificateVerifyProc 结果会被网络服务缓存；如果 H3C webview 先登录
   // 并把“校验失败”缓存下来，h3c-api 里再懒安装也救不回来（表现为 accessUrl 偶发

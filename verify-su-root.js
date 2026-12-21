@@ -143,6 +143,21 @@ const termText = async (c, sid) => {
     }
     if (grantAuto > grantCntBefore && !modalOpenAuto) ok('再次切换 root:自动使用已保存密码,未弹框'); else bad(`未自动切换(授权 ${grantCntBefore}→${grantAuto},modal=${modalOpenAuto})`);
 
+    // ④c 回归:保存 root 密码后必须同步回 state.sessions —— 否则关闭标签后从列表重连/打开
+    // 「编辑会话」看到的 root 密码是空的,点保存(哪怕只改名字)就会把刚保存的 root 密码覆盖丢失。
+    const cacheSu = await ev(c, `(state.sessions.find(x=>x.name==='srvA') || {}).su_password || ''`);
+    if (cacheSu === 'root123') ok('保存后 state.sessions 缓存已同步 root 密码'); else bad('state.sessions 缓存未同步 root 密码', JSON.stringify(cacheSu));
+    await ev(c, `(function(){ openSessionModal(state.sessions.find(x=>x.name==='srvA')); return true; })()`);
+    await sleep(200);
+    const modalSuVal = await ev(c, `document.getElementById('f-su-password').value`);
+    if (modalSuVal === 'root123') ok('编辑会话弹窗回显已保存的 root 密码'); else bad('编辑弹窗 root 密码为空/不符', JSON.stringify(modalSuVal));
+    await ev(c, `(async()=>{ await doSaveSession(state.sessions.find(x=>x.name==='srvA').group_id); return true; })()`);
+    await sleep(500);
+    const afterEdit = await ev(c, `(async()=>{ const r=await window.api.listSessions(); const s=(r.sessions||[]).find(x=>x.name==='srvA')||{}; return JSON.stringify({su:s.su_password,pw:s.password,ops:(s.accounts||[]).find(a=>a.username==='ops')||null}); })()`);
+    let ae = {}; try { ae = JSON.parse(afterEdit); } catch {}
+    if (ae.su === 'root123' && ae.pw === 'admin123' && ae.ops && ae.ops.suPassword === 'ops123') ok('编辑保存会话后 root 密码/登录密码/账号 su 密码均保留');
+    else bad('编辑保存会话后密码丢失', afterEdit);
+
     // ⑤ 清掉已保存密码后再次切换弹框,点「取消」→ Ctrl+C 中止,无新增授权
     const suId = await ev(c, `state.sessions.find(x=>x.name==='srvA').id`);
     await ev(c, `window.api.updateSession(${suId}, { suPassword: '' })`);
