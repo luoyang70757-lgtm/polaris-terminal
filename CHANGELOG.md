@@ -1,5 +1,11 @@
 # 更新日志
 
+## v1.0.12（2026-12-24）
+
+**Excel 会话导入/导出新增第 7 列「root密码」** —— 导入时解析第 7 列到会话级 `su_password`（主进程入库前加密），导出时一并写出（旧 6 列文件仍兼容；覆盖更新时该列留空保留库中原值，非空才覆盖）；下载的导入模板与说明表同步更新。详见 [`docs/release-v1.0.12.md`](docs/release-v1.0.12.md)。
+
+回归：`--pure` 17/17 脚本 617 断言（`verify-sessions-xlsx` 102 条）；`verify-export-encrypt.js` 39 条 e2e。
+
 ## v1.0.11（2026-12-21）
 
 **修 su - root 在中文 Linux 目标机上仍不自动使用已保存密码** —— 中文 locale 的 `su` 提示是「密码：」而不是 `Password:`，旧提示正则只认英文，已保存 root 密码不自动发送（5s 后 `SUAUTO` 解除抑制），只能手动粘贴且不会触发自动保存。新增 `isPasswordPromptTail()` 统一识别英文与中文「密码：」「口令：」「sudo 的密码：」，并补充中文认证失败文案（鉴定故障/认证失败/拒绝权限/密码错误）；新增 `verify-su-prompt-cn.js` e2e。详见 [`docs/release-v1.0.11.md`](docs/release-v1.0.11.md)。

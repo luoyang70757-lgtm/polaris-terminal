@@ -6,7 +6,7 @@
 
 ## 项目与目标
 
-Polaris（北极星）— Electron SSH/SFTP 终端。开发主线：**参考 Chaterm 完善功能**，本会话聚焦：堡垒机（JumpServer + H3C）对接与体验打磨、SFTP（v1.0.25 起交给本机 WinSCP）、稳定性修复、全量日志、**CI 发布流水线（GitHub Releases）**。当前版本 **v1.0.11**（2026-12-21；历史 Releases/`v*` 标签已清理，以下 v1.0.x 仅作开发历史）。v1.0.11：修中文 locale su 密码提示「密码：」无法识别导致已保存 root 密码不自动发送（`isPasswordPromptTail()`）。v1.0.10：修 su/root 密码保存后被覆盖丢失（同步 `state.sessions` 缓存）+ Windows safeStorage 主密钥（Local State）备份恢复与解密失败防覆盖（`lib/win-key-guard.js`、`decryptDetailed`）。v1.0.9：回归修复 + mock/健壮性优化（mock 回应 OSC-0 字符集探针、Telnet SGA 协商方向、日志标签、原子写 0600、知识库原子写、测试孤儿进程清理）。v1.0.8：修堡垒机/临时会话保存 root 密码报「会话不存在」+ su/root 密码确认即自动持久保存（见第 42 条）；v1.0.7：一个会话多账号 + `su` 多账号切换。
+Polaris（北极星）— Electron SSH/SFTP 终端。开发主线：**参考 Chaterm 完善功能**，本会话聚焦：堡垒机（JumpServer + H3C）对接与体验打磨、SFTP（v1.0.25 起交给本机 WinSCP）、稳定性修复、全量日志、**CI 发布流水线（GitHub Releases）**。当前版本 **v1.0.12**（2026-12-24；历史 Releases/`v*` 标签已清理，以下 v1.0.x 仅作开发历史）。v1.0.12：Excel 会话表新增第 7 列「root密码」导入/导出（`sessions:import` 加密 `suPassword`、旧 6 列兼容、覆盖留空保留原值）。v1.0.11：修中文 locale su 密码提示「密码：」无法识别导致已保存 root 密码不自动发送（`isPasswordPromptTail()`）。v1.0.10：修 su/root 密码保存后被覆盖丢失（同步 `state.sessions` 缓存）+ Windows safeStorage 主密钥（Local State）备份恢复与解密失败防覆盖（`lib/win-key-guard.js`、`decryptDetailed`）。v1.0.9：回归修复 + mock/健壮性优化（mock 回应 OSC-0 字符集探针、Telnet SGA 协商方向、日志标签、原子写 0600、知识库原子写、测试孤儿进程清理）。v1.0.8：修堡垒机/临时会话保存 root 密码报「会话不存在」+ su/root 密码确认即自动持久保存（见第 42 条）；v1.0.7：一个会话多账号 + `su` 多账号切换。
 
 - 架构：单文件主进程 `main.js`（~2700 行）+ 渲染进程 `src/renderer.js`（~10000 行）+ `preload.js` contextBridge 安全桥（无 nodeIntegration）
 
