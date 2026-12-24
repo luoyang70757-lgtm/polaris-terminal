@@ -89,8 +89,8 @@ const eq = (a, b, n) => { if (a === b) ok(n); else bad(n, `期望 ${JSON.stringi
 
     // ① 后端:密码校验 + 真加密(无明文)
     const rows = [
-      { name: 'enc-web', host: '192.0.2.40', port: 22, username: 'root', password: 'CleartextPw#1', group: '生产' },
-      { name: '加密主机', host: 'real-host.example', port: 2022, username: '部署', password: '中文密码', group: '测试' },
+      { name: 'enc-web', host: '192.0.2.40', port: 22, username: 'root', password: 'CleartextPw#1', group: '生产', suPassword: 'RootPwExport#1' },
+      { name: '加密主机', host: 'real-host.example', port: 2022, username: '部署', password: '中文密码', group: '测试', suPassword: '中文Root#2' },
     ];
     const short = await ev(c, `window.api.exportSessions(${JSON.stringify(rows)}, 'short')`);
     eq(short && short.ok, false, '① 密码 <8 位被主进程拒绝(不写文件)');
@@ -104,13 +104,14 @@ const eq = (a, b, n) => { if (a === b) ok(n); else bad(n, `期望 ${JSON.stringi
     const blob = fs.readFileSync(EXPORT_PATH);
     eq(blob.slice(0, 4).toString('hex'), 'd0cf11e0', '① 文件是 OLE/CFB 加密容器(不是明文 zip)');
     eq(secure.isEncrypted(blob), true, '① 加密容器可识别');
-    eq(blob.indexOf('192.0.2.40') === -1 && blob.indexOf('CleartextPw#1') === -1, true, '① 文件里搜不到明文主机/密码');
+    eq(blob.indexOf('192.0.2.40') === -1 && blob.indexOf('CleartextPw#1') === -1 && blob.indexOf('RootPwExport#1') === -1, true, '① 文件里搜不到明文主机/密码/root 密码');
     const dec = await secure.decryptXlsx(blob, PASS);
     const wb = XLSX.read(dec, { type: 'buffer' });
     const aoa = XLSX.utils.sheet_to_json(wb.Sheets['会话列表'], { header: 1 });
     eq(aoa[1][0], 'enc-web', '① 解密后第一行名称原样');
     eq(aoa[1][1], '192.0.2.40', '① 解密后第一行主机原样');
     eq(aoa[2][2], 2022, '① 解密后第二行端口原样');
+    eq(aoa[1][6], 'RootPwExport#1', '① 解密后第 7 列 root密码原样');
 
     // ② 导出 UI:必弹密码框/两次一致/错误不消失,成功关闭 + 状态栏提示
     await ev(c, `exportSessionsToXlsx(${JSON.stringify(rows)})`);
@@ -135,7 +136,7 @@ const eq = (a, b, n) => { if (a === b) ok(n); else bad(n, `期望 ${JSON.stringi
 
     // ③ 导入加密文件:探到加密 → 弹输密码 → 密码错保留 → 正确才预览
     const encBlob = secure.encryptXlsx(buildXlsxBuffer(XLSX, [
-      { name: 'imp-web', host: '192.0.2.50', port: 22, username: 'root', password: 'x', group: '生产' },
+      { name: 'imp-web', host: '192.0.2.50', port: 22, username: 'root', password: 'x', group: '生产', suPassword: 'RootPwImport#1' },
       { name: 'imp-db', host: '192.0.2.51', port: 2222, username: 'dba', password: 'y', group: '' },
     ]), PASS);
     const b64 = encBlob.toString('base64');
@@ -178,11 +179,13 @@ const eq = (a, b, n) => { if (a === b) ok(n); else bad(n, `期望 ${JSON.stringi
     const cnt = await ev(c, `state.sessions.length`);
     eq(cnt, 2, '④ 导入后会话列表为 2 台');
     eq(await ev(c, `state.sessions.some(s => s.name === 'imp-web')`), true, '④ imp-web 已入库');
+    eq(await ev(c, `(state.sessions.find(s => s.name === 'imp-web') || {}).su_password || ''`), 'RootPwImport#1', '④ 导入的第 7 列 root密码 已入库(加密后可解密读回)');
+    eq(await ev(c, `(state.sessions.find(s => s.name === 'imp-db') || {}).su_password || ''`), '', '④ 未填 root密码 的会话 su_password 为空');
     eq(await ev(c, `document.getElementById('import-save').textContent`), '完成', '④ 导入完成后按钮变为「完成」');
 
     // ④b 明文 xlsx(导入模板)不需要密码
     await ev(c, `openImportModal(); true;`);
-    const plainB64 = buildXlsxBuffer(XLSX, [{ name: 'plain-host', host: '192.0.2.60', port: 22, username: 'u', password: 'p', group: '' }]).toString('base64');
+    const plainB64 = buildXlsxBuffer(XLSX, [{ name: 'plain-host', host: '192.0.2.60', port: 22, username: 'u', password: 'p', group: '', suPassword: 'PlainRootPw#3' }]).toString('base64');
     await ev(c, `(async () => {
       const bytes = Uint8Array.from(atob(${JSON.stringify(plainB64)}), (ch) => ch.charCodeAt(0));
       const f = new File([bytes], 'plain.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });

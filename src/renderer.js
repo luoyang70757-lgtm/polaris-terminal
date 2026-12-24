@@ -1807,6 +1807,7 @@ async function exportSessions() {
   exportSessionsToXlsx(rows.map((s) => ({
     name: s.name, host: s.host, port: s.port, username: s.username,
     password: s.password || '', group: s.group_name || '默认分组',
+    suPassword: s.su_password || '',
   })), defaultName);
 }
 
@@ -1818,6 +1819,7 @@ async function exportGroup(gid, groupName) {
   exportSessionsToXlsx(rows.map((s) => ({
     name: s.name, host: s.host, port: s.port, username: s.username,
     password: s.password || '', group: groupName || '默认分组',
+    suPassword: s.su_password || '',
   })), groupName);
 }
 
@@ -4414,8 +4416,9 @@ async function cloneSession(s) {
 // =====================================================================
 // 批量导入主机(第 5 课)
 // =====================================================================
-// 把"二维数组行"(每行 = [名称,主机,端口,用户名,密码,分组])转成会话对象并校验。
+// 把"二维数组行"(每行 = [名称,主机,端口,用户名,密码,分组,root密码])转成会话对象并校验。
 // Excel(.xlsx)文件解析完就是这种行,再走这里统一处理(导入只支持 xlsx)。
+// 第 7 列 root密码 可选(旧 6 列文件 ⇒ undefined ⇒ '');对应会话级 su_password(切换 root 时使用)。
 function rowsToSessions(rows) {
   const out = [];
   for (const [idx, row] of rows.entries()) {
@@ -4423,7 +4426,7 @@ function rowsToSessions(rows) {
     if (parts.every((p) => !p)) continue; // 整行空白(如 ,,,,, 或末尾空行)→ 跳过,不算格式错误
     // 跳过表头行(名称,主机,端口,...)——防止被当成"主机叫 主机"的假会话导进来
     if (/^(名称|name)$/i.test(parts[0])) continue;
-    const [name, host, port, username, password, group] = parts;
+    const [name, host, port, username, password, group, suPassword] = parts;
     if (!host || !username) {
       out.push({ error: `第 ${idx + 1} 行缺少主机或用户名(当前: ${parts.join('|')})` });
       continue;
@@ -4435,6 +4438,7 @@ function rowsToSessions(rows) {
       username,
       password: password || '',
       group: group || '默认分组',
+      suPassword: suPassword || '',
     });
   }
   return out;
@@ -4570,6 +4574,8 @@ function buildImportList(sessions) {
             // 只写导入表里有的列;私钥/口令/编码/其他账号/root 密码由数据层保留原值
             name: s.name, host: s.host, port: s.port, username: s.username, password: s.password,
             groupId: ex.group_id, // 保留原有分组
+            // root 密码:Excel 里显式填了(非空)才覆盖;留空保留库里原值(避免只改主机/密码就把 root 密码清空)
+            ...(s.suPassword ? { suPassword: s.suPassword } : {}),
             jump: s.jump || ex.jump || null, // 导入行带跳板(ProxyJump)就用新的,否则保留原来的
           },
         });
@@ -4596,7 +4602,10 @@ function setImportPreview(sessions) {
   let html = '';
   if (toImport.length || toUpdate.length) {
     const names = toImport.map((s) => escHtml(s.name)).slice(0, 15).join('、');
+    const suNew = toImport.filter((x) => x.suPassword).length;
+    const suUpd = toUpdate.filter((u) => u.data && u.data.suPassword).length;
     html = `<div class="ok">已解析 <b>${toImport.length}</b> 台新增` + (toUpdate.length ? `, <b>${toUpdate.length}</b> 台将覆盖更新` : '') + `:</div>`;
+    if (suNew || suUpd) html += `<div class="ok">其中含 root 密码:新增 ${suNew} 台` + (suUpd ? `, 更新 ${suUpd} 台` : '') + `</div>`;
     if (toImport.length) html += `<div class="ok">新增:${toImport.length > 15 ? `${names} 等` : names}</div>`;
     if (toUpdate.length) html += `<div class="ok">覆盖更新:${toUpdate.map((u) => escHtml(u.data.name)).slice(0, 10).join('、')}${toUpdate.length > 10 ? ' 等' : ''}</div>`;
     html += `<div class="ok">确认无误后,点下方「导入」按钮提交。</div>`;

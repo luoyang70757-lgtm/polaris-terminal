@@ -40,25 +40,27 @@ const PASS = 'ExportPass#2026';
 // ① 工作簿结构
 try {
   const rows = [
-    { name: 'web01', host: '192.0.2.10', port: 22, username: 'root', password: 'p@ss', group: '生产' },
-    { name: 'db, "主"', host: '2001:db8::1', port: '2222', username: 'dba', password: 'line1\nline2', group: '' },
+    { name: 'web01', host: '192.0.2.10', port: 22, username: 'root', password: 'p@ss', group: '生产', suPassword: 'rootpw' },
+    { name: 'db, "主"', host: '2001:db8::1', port: '2222', username: 'dba', password: 'line1\nline2', group: '', su_password: 'su pw' },
   ];
   const wb = buildWorkbook(XLSX, rows);
   eq(wb.SheetNames, ['会话列表', '说明'], '① 两张表:会话列表(第一张)+ 说明');
   const ws = wb.Sheets['会话列表'];
-  eq(ws['!ref'].startsWith('A1:F'), true, '① 数据区 6 列(A:F)');
-  eq(XLSX.utils.sheet_to_json(ws, { header: 1, raw: true })[0], HEADERS, '① 首行表头 = 名称,主机,端口,用户名,密码,分组');
-  eq(sessionToRow(rows[0]), ['web01', '192.0.2.10', 22, 'root', 'p@ss', '生产'], '① 行映射(端口为数字)');
+  eq(ws['!ref'].startsWith('A1:G'), true, '① 数据区 7 列(A:G,第7列 root密码)');
+  eq(XLSX.utils.sheet_to_json(ws, { header: 1, raw: true })[0], HEADERS, '① 首行表头 = 名称,主机,端口,用户名,密码,分组,root密码');
+  eq(sessionToRow(rows[0]), ['web01', '192.0.2.10', 22, 'root', 'p@ss', '生产', 'rootpw'], '① 行映射(端口为数字,含 root 密码)');
   eq(sessionToRow(rows[1])[2], 2222, '① 端口字符串 → 数字');
+  eq(sessionToRow(rows[1])[6], 'su pw', '① su_password 别名也可映射到第7列');
   eq(sessionToRow({ host: 'h' })[5], '默认分组', '① 分组缺省 = 默认分组');
+  eq(sessionToRow({ host: 'h' })[6], '', '① root 密码缺省为空串');
   eq(sessionToRow({ host: 'h' })[0], '', '① 名称留空保持空(导入端回落主机地址)');
 } catch (e) { bad('① 工作簿结构', e.message); }
 
 // ② 明文 xlsx 写盘 → 读回(导入模板/手工整理的文件仍按明文处理)
 try {
   const rows = [
-    { name: '带,逗号', host: '192.0.2.20', port: 22, username: 'u1', password: 'a"b,c\nd', group: '测试' },
-    { name: 'emoji 🚀', host: 'real-host.example', port: 2022, username: '部署', password: '中文密码', group: '生产' },
+    { name: '带,逗号', host: '192.0.2.20', port: 22, username: 'u1', password: 'a"b,c\nd', group: '测试', suPassword: 'root"pw,c' },
+    { name: 'emoji 🚀', host: 'real-host.example', port: 2022, username: '部署', password: '中文密码', group: '生产', suPassword: '中文root密码' },
   ];
   const file = path.join(DIR, 'export.xlsx');
   writeSessionsXlsx(XLSX, rows, file);
@@ -68,11 +70,12 @@ try {
   eq(back.SheetNames[0], '会话列表', '② 第一张表仍是导入格式');
   const aoa = XLSX.utils.sheet_to_json(back.Sheets['会话列表'], { header: 1, raw: true, defval: '' });
   eq(aoa[0], HEADERS, '② 读回表头一致');
-  eq(aoa[1], ['带,逗号', '192.0.2.20', 22, 'u1', 'a"b,c\nd', '测试'], '② 逗号/引号/换行原样往返');
-  eq(aoa[2], ['emoji 🚀', 'real-host.example', 2022, '部署', '中文密码', '生产'], '② 中文/emoji/端口往返');
+  eq(aoa[1], ['带,逗号', '192.0.2.20', 22, 'u1', 'a"b,c\nd', '测试', 'root"pw,c'], '② 逗号/引号/换行原样往返(含 root 密码)');
+  eq(aoa[2], ['emoji 🚀', 'real-host.example', 2022, '部署', '中文密码', '生产', '中文root密码'], '② 中文/emoji/端口/中文 root 密码往返');
   const note = XLSX.utils.sheet_to_json(back.Sheets['说明'], { header: 1, raw: true }).flat().join('\n');
   eq(/已用导出密码加密/.test(note), true, '② 说明表写明导出文件已用密码加密');
   eq(/在 Excel\/WPS 打开、或重新导入 Polaris 时/.test(note), true, '② 说明表写清打开/导入都要密码');
+  eq(/第 7 列 root密码/.test(note), true, '② 说明表说明第 7 列 root密码的用途');
   const objs = XLSX.utils.sheet_to_json(back.Sheets[back.SheetNames[0]]);
   eq(Object.keys(objs[0]), HEADERS, '② 导入端(按表头)拿到的字段名与模板一致');
   eq(secure.isEncrypted(fs.readFileSync(file)), false, '② 明文 xlsx 被判定为「未加密」(导入时不弹密码框)');
@@ -93,7 +96,7 @@ try {
 // ③ 密码加密 / 解密(ECMA-376 Agile)
 try {
   const rows = [
-    { name: 'secret-host', host: '192.0.2.30', port: 22, username: 'root', password: 'PlainSecret123', group: '生产' },
+    { name: 'secret-host', host: '192.0.2.30', port: 22, username: 'root', password: 'PlainSecret123', group: '生产', suPassword: 'RootSecret456' },
   ];
   const plain = buildXlsxBuffer(XLSX, rows);
   eq(plain.slice(0, 2).toString(), 'PK', '③ 加密前是标准 xlsx(zip 容器)');
@@ -105,6 +108,7 @@ try {
   eq(secure.isEncrypted(enc), true, '③ 加密后 isEncrypted=true');
   eq(enc.indexOf('192.0.2.30') === -1, true, '③ 加密后文件里搜不到明文主机');
   eq(enc.indexOf('PlainSecret123') === -1, true, '③ 加密后文件里搜不到明文密码');
+  eq(enc.indexOf('RootSecret456') === -1, true, '③ 加密后文件里搜不到明文 root 密码');
   eq(enc.indexOf('secret-host') === -1, true, '③ 加密后文件里搜不到明文会话名');
 
   const back = await secure.decryptXlsx(enc, PASS);
@@ -145,6 +149,10 @@ try {
   eq(/window\.api\.exportSessions\(action\.data, p1, action\.defaultName\)/.test(r), true, '④ 导出把密码与默认文件名一起交给主进程');
   eq(/exportGroup[\s\S]*?exportSessionsToXlsx\([\s\S]*?\), groupName\);/.test(r), true, '④ 右键「导出此分组」用分组名作文件名');
   eq(/state\.activeGroupId != null[\s\S]*?defaultName = g \? g\.name : ''/.test(r), true, '④ 分组选中时导出也带分组名');
+  eq(/suPassword: s\.su_password \|\| ''/.test(r), true, '④ 导出映射带上会话 root 密码(su_password → suPassword)');
+  eq(/const \[name, host, port, username, password, group, suPassword\] = parts/.test(r), true, '④ rowsToSessions 解析第 7 列 root密码');
+  eq(/suPassword: suPassword \|\| ''/.test(r), true, '④ 导入行映射 suPassword(旧 6 列文件为空串兼容)');
+  eq(/\.\.\.\(s\.suPassword \? \{ suPassword: s\.suPassword \} : \{\}\)/.test(r), true, '④ 覆盖更新:Excel 留空 root密码时保留库中原值,非空才覆盖');
   eq(/window\.api\.openXlsx\(action\.buf, p1\)/.test(r), true, '④ 导入解密把密码交给主进程');
   eq(/openXlsx\(buf, ''\)/.test(r), true, '④ 先探测是否加密(无密码探测)');
   eq(/needPassword/.test(r), true, '④ 按 needPassword 决定是否弹密码框');
@@ -178,6 +186,7 @@ try {
   eq(/H\.handle\('sessions:export', async \(_e, \{ rows, password, defaultName \}\)/.test(ipc), true, '⑤ 导出 IPC 接收 defaultName');
   eq(/sessions:importBackup|sessions:importExternal|parseCsv|parseIniText|encryptBytes|decryptBytes/.test(ipc), false, '⑤ 备份/外部导入/CSV 相关实现已删');
   eq(/sessions:importSshConfig/.test(ipc), true, '⑤ ~/.ssh/config 一键导入保留');
+  eq(/suPassword: crypto\.encrypt\(x\.suPassword\)/.test(ipc), true, '⑤ sessions:import 入库前加密 suPassword(不能明文写 su_password 列)');
 } catch (e) { bad('⑤ 主进程 handler', e.message); }
 
 // ⑥ preload / HTML / 菜单
@@ -195,6 +204,9 @@ try {
   const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
   eq(/导入主机\(Excel\)…/.test(main), true, '⑥ 原生菜单标注 Excel 导入');
   eq(/导出会话\(加密 Excel\)…/.test(main), true, '⑥ 原生菜单标注「加密 Excel」导出');
+  const grp = fs.readFileSync(path.join(__dirname, 'lib/session-groups.js'), 'utf8');
+  eq(/\['名称', '主机', '端口', '用户名', '密码', '分组', 'root密码'\]/.test(grp), true, '⑥ 下载的导入模板表头含第 7 列 root密码');
+  eq(/root密码是切换 root\(su - root\) 时自动使用的密码/.test(grp), true, '⑥ 模板填写说明解释 root密码 列');
 } catch (e) { bad('⑥ preload/HTML/菜单', e.message); }
 
 // ⑦ 依赖声明(打包时必须带上加密库)
