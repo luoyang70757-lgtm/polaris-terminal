@@ -1,5 +1,11 @@
 # 更新日志
 
+## v1.0.13（2026-12-30）
+
+**修复内置堡垒机浏览器打开 RDP 弹出两个远程桌面连接** —— 主进程对 `<webview>` 统一注册 `setWindowOpenHandler` / `will-navigate` / `will-redirect` / `will-frame-navigate` 拦截 `accessclient://` 并经 `bastion:accessclient` 转发；`lib/h3c-client.js` 新增 `isAccessClientPrefix()` 与 `createLaunchDeduper(4000)`，在主进程 `app:openExternal` 和渲染层 `handleAccessClientUrl` 对同一 token 做 4 秒去重（失败自动 `forget()` 允许重试），左侧 `bastionConnectNonSsh` 增加 `bastionNonSshInflight` 防连点锁。详见 [`docs/release-v1.0.13.md`](docs/release-v1.0.13.md)。
+
+回归：`verify-h3c-client.js` 35/35；`--pure` 622 断言；`verify-bastion-client-open.js` 19/19；`verify-bastion-browser-ui.js` 13/13。
+
 ## v1.0.12（2026-12-24）
 
 **Excel 会话导入/导出新增第 7 列「root密码」** —— 导入时解析第 7 列到会话级 `su_password`（主进程入库前加密），导出时一并写出（旧 6 列文件仍兼容；覆盖更新时该列留空保留库中原值，非空才覆盖）；下载的导入模板与说明表同步更新。详见 [`docs/release-v1.0.12.md`](docs/release-v1.0.12.md)。
