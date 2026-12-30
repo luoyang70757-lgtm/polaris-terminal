@@ -162,6 +162,51 @@ for (const fn of ['isAccessClientUrl', 'detectPlan', 'parseDetect', 'parseHandle
   else bad('⑥ renderer 缺 openExternalUrl() 间接层');
   if (/bastionConnectNonSsh/.test(rendererSrc)) ok('⑥ renderer 有 bastionConnectNonSsh()(非 SSH 资产走客户端透传)');
   else bad('⑥ renderer 缺 bastionConnectNonSsh()');
+
+  // ⑦ 防双开:主进程 webview 拦截 + 去重器(纯 Node)
+  if (H.isAccessClientPrefix('accessclient://abc') === true &&
+      H.isAccessClientPrefix('ACCESSCLIENT://abc') === true &&
+      H.isAccessClientPrefix('  accessclient://abc  ') === true &&
+      H.isAccessClientPrefix('https://example.com') === false &&
+      H.isAccessClientPrefix('accessclient:abc') === false) {
+    ok('⑦ isAccessClientPrefix 大小写不敏感且拒绝非 accessclient://');
+  } else {
+    bad('⑦ isAccessClientPrefix 判定不对');
+  }
+  const d = H.createLaunchDeduper(4000);
+  const u1 = 'accessclient://tokenA';
+  const u2 = 'accessclient://tokenB';
+  if (d.isDuplicate(u1, 1000) === false &&
+      d.isDuplicate(u1, 1200) === true &&
+      d.isDuplicate('  ' + u1 + '  ', 4999) === true &&
+      d.isDuplicate(u2, 1300) === false &&
+      d.isDuplicate(u1, 5001) === false) {
+    ok('⑦ createLaunchDeduper 窗口内去重、不同 token 放行、过期后允许重开');
+  } else {
+    bad('⑦ createLaunchDeduper 行为不对');
+  }
+  d.forget(u1);
+  if (d.isDuplicate(u1, 5100) === false) ok('⑦ forget() 允许失败后立刻重试');
+  else bad('⑦ forget() 未能解除去重');
+
+  if (mainSrc.indexOf('setWindowOpenHandler') >= 0 &&
+      mainSrc.indexOf("contents.on('will-navigate'") >= 0 &&
+      mainSrc.indexOf("contents.on('will-redirect'") >= 0 &&
+      mainSrc.indexOf("contents.on('will-frame-navigate'") >= 0 &&
+      mainSrc.indexOf('bastion:accessclient') >= 0 &&
+      mainSrc.indexOf('acOpenDeduper') >= 0) {
+    ok('⑦ 主进程 webview 统一拦截 window.open/navigate/redirect/frame-navigate 并去重');
+  } else {
+    bad('⑦ 主进程 webview 拦截或去重接线缺失');
+  }
+  if (preloadSrc.indexOf('onBastionAccessClient') >= 0 &&
+      rendererSrc.indexOf('onBastionAccessClient') >= 0 &&
+      rendererSrc.indexOf('bastionAcIsDuplicate') >= 0 &&
+      rendererSrc.indexOf('bastionNonSshInflight') >= 0) {
+    ok('⑦ preload/renderer 接线完成,且含 webview 事件去重与左侧请求防连点锁');
+  } else {
+    bad('⑦ preload/renderer 去重或防连点接线缺失');
+  }
 }
 
 console.log(`\n结果: ${passed} 通过, ${failed} 失败`);

@@ -8558,6 +8558,7 @@ async function bastionConnect(asset, accountName, proto, openSftp, opts) {
 // 非 SSH 资产(RDP / 存储 Web):把堡垒机签发的 accessclient:// 会话原样交给本机
 // H3C 客户端(AccessClient.exe 注册的 URL scheme 会拉起 mstsc / 浏览器)。
 // 见 docs/decision-rdp-support.md:v1.0.19 取「不自己实现 RDP 协议栈,只做会话透传」。
+const bastionNonSshInflight = new Set(); // 防止左侧 RDP/Web 资产连点发两次 accessUrl
 async function bastionConnectNonSsh(asset, accountName) {
   const dev = asset.devId || asset.id || '';
   const protocols = bastionAssetProtos(asset).join(',');
@@ -8575,27 +8576,37 @@ async function bastionConnectNonSsh(asset, accountName) {
   }
   const account = accountName || asset.recentAccount || (asset.accounts && asset.accounts[0]) || '*root';
   const proto = asset.proto || (asset.protocols && asset.protocols[0]) || 'ssh';
-  bastionLog({ ev: 'accessUrl-req', asset: asset.name, dev, account, proto, baseUrl, handoff: 'accessclient' });
-  setStatus(`请求堡垒机连接 ${asset.name}(${account})…`, 'var(--accent)');
-  const r = await window.api.h3cAccessUrl({ baseUrl, dev, account, proto }).catch((e) => ({ ok: false, error: e && e.message }));
-  bastionLog({ ev: 'accessUrl-res', asset: asset.name, ok: !!(r && r.ok), needLogin: !!(r && r.needLogin), status: r && r.status, error: r && r.error });
-  if (!r || !r.ok) {
-    if (r && r.needLogin) {
-      bastionHandleLoginSignal(r);
-      alert('堡垒机未返回连接信息(可能已退出登录),请先在控制台重新登录');
-    } else {
-      alert('请求堡垒机连接失败: ' + ((r && r.error) || '未知错误'));
+  const lockKey = `${dev}|${account}|${proto}`;
+  if (bastionNonSshInflight.has(lockKey)) {
+    bastionLog({ ev: 'accessUrl-dedupe', asset: asset.name, dev, account, proto, handoff: 'accessclient' });
+    return;
+  }
+  bastionNonSshInflight.add(lockKey);
+  try {
+    bastionLog({ ev: 'accessUrl-req', asset: asset.name, dev, account, proto, baseUrl, handoff: 'accessclient' });
+    setStatus(`请求堡垒机连接 ${asset.name}(${account})…`, 'var(--accent)');
+    const r = await window.api.h3cAccessUrl({ baseUrl, dev, account, proto }).catch((e) => ({ ok: false, error: e && e.message }));
+    bastionLog({ ev: 'accessUrl-res', asset: asset.name, ok: !!(r && r.ok), needLogin: !!(r && r.needLogin), status: r && r.status, error: r && r.error });
+    if (!r || !r.ok) {
+      if (r && r.needLogin) {
+        bastionHandleLoginSignal(r);
+        alert('堡垒机未返回连接信息(可能已退出登录),请先在控制台重新登录');
+      } else {
+        alert('请求堡垒机连接失败: ' + ((r && r.error) || '未知错误'));
+      }
+      return;
     }
-    return;
+    const url = String((r.data && r.data.url) || '');
+    if (url.indexOf('accessclient://') !== 0) {
+      bastionLog({ ev: 'accessUrl-bad', asset: asset.name, protocols });
+      alert('堡垒机未返回有效的客户端地址');
+      return;
+    }
+    bastionLog({ ev: 'accessUrl-ok', asset: asset.name, dev, account, proto, tokenLen: url.length, handoff: 'accessclient' });
+    bastionOpenAccessClient(url, asset);
+  } finally {
+    bastionNonSshInflight.delete(lockKey);
   }
-  const url = String((r.data && r.data.url) || '');
-  if (url.indexOf('accessclient://') !== 0) {
-    bastionLog({ ev: 'accessUrl-bad', asset: asset.name, protocols });
-    alert('堡垒机未返回有效的客户端地址');
-    return;
-  }
-  bastionLog({ ev: 'accessUrl-ok', asset: asset.name, dev, account, proto, tokenLen: url.length, handoff: 'accessclient' });
-  bastionOpenAccessClient(url, asset);
 }
 
 // 把 accessclient:// 交出去(openExternalUrl 是渲染层唯一外链出口,测试可替换它断言传了什么)
@@ -8750,26 +8761,51 @@ function setBastionZoom(delta) {
 
 // 处理 accessclient:// —— 解码 token(H3C 单点登录凭证) → 用 Polaris 终端连 SSH
 // openSftp:连上后顺带拉起 WinSCP(v1.0.25 起没有内置面板);devId:标记来源资产(供会话列表按资产断开)
+const BASTION_AC_DEDUPE_MS = 4000;
+const bastionAcRecent = new Map();
+function bastionAcIsDuplicate(acUrl) {
+  const key = String(acUrl || '').trim();
+  if (!key) return false;
+  const now = Date.now();
+  for (const [k, ts] of bastionAcRecent) {
+    if (now - ts >= BASTION_AC_DEDUPE_MS) bastionAcRecent.delete(k);
+  }
+  const prev = bastionAcRecent.get(key);
+  if (prev != null && now - prev < BASTION_AC_DEDUPE_MS) return true;
+  bastionAcRecent.set(key, now);
+  return false;
+}
+function bastionAcForget(acUrl) {
+  const key = String(acUrl || '').trim();
+  if (key) bastionAcRecent.delete(key);
+}
 async function handleAccessClientUrl(acUrl, openSftp, devId, opts) {
-  bastionLog({ ev: 'token-decode', token: acUrl.slice(0, 60) + '…' });
+  const source = (opts && opts.source) || 'direct';
+  if (!(opts && opts.skipDedupe) && bastionAcIsDuplicate(acUrl)) {
+    bastionLog({ ev: 'token-dedupe', source, tokenLen: String(acUrl || '').length });
+    return;
+  }
+  bastionLog({ ev: 'token-decode', source, token: acUrl.slice(0, 60) + '…' });
   const r = await window.api.bastionDecode(acUrl);
-  if (!r.ok) { bastionLog({ ev: 'token-decode-fail', error: r.error }); alert('解码堡垒机连接失败: ' + r.error); return; }
+  if (!r.ok) { bastionAcForget(acUrl); bastionLog({ ev: 'token-decode-fail', source, error: r.error }); alert('解码堡垒机连接失败: ' + r.error); return; }
   const info = r.info;
   // 先分辨 token 类型:SSH(可接管) / 图形客户端(RDP、VNC…)。图形 token 没有 pw/pn
   // (真实 HAR: {app:'mstsc', fa:'网关:3389', as:'…OTP:…'}),直接当 SSH 连只会报
   // 「连接信息不完整」,用户不知道是资产类型不支持。
   const kind = accessClientSessionKind(info);
   if (kind.kind !== 'ssh') {
-    bastionLog({ ev: 'token-not-ssh', kind: kind.kind, app: kind.app, fa: info && info.fa, sn: info && info.sn, st: info && info.st });
+    bastionLog({ ev: 'token-not-ssh', source, kind: kind.kind, app: kind.app, fa: info && info.fa, sn: info && info.sn, st: info && info.st });
     if (kind.kind === 'graphic') {
       // 装了 H3C 客户端就直接把这枚 token 交出去(RDP/Web 会话一次性覆盖);没装才只剩说明
       if (state.h3cClient.installed) {
         const okHand = await bastionOpenAccessClient(acUrl, { name: (info && (info.sn || info.st)) || '' });
         if (okHand) return;
+        bastionAcForget(acUrl);
       }
       alert(`这个会话是 H3C「${kind.app || '图形客户端'}」接入(RDP/VNC 等图形会话),` +
         'Polaris 只能打开 SSH/SFTP 终端,无法接管。\n请在 H3C 堡垒机网页里打开它。');
     } else {
+      bastionAcForget(acUrl);
       alert('堡垒机连接信息不完整(这个资产很可能不是 SSH 会话,请在堡垒机网页里打开)');
     }
     return;
@@ -8827,12 +8863,12 @@ function initBastionWebview() {
   // 事件监听会在底层累积(触发 MaxListenersExceededWarning,良性但刷屏)。放宽阈值消除警告。
   try { if (wv.setMaxListeners) wv.setMaxListeners(50); } catch { /* ignore */ }
   wv.addEventListener('will-navigate', (e) => {
-    if (e.url && e.url.startsWith('accessclient://')) { e.preventDefault(); handleAccessClientUrl(e.url); }
+    if (e.url && /^accessclient:\/\//i.test(e.url)) { e.preventDefault(); handleAccessClientUrl(e.url, false, null, { source: 'wv:will-navigate' }); }
   });
   wv.addEventListener('new-window', (e) => {
     // accessclient:// → 接管连接;其他新窗口链接 → 留在同一 webview 打开(避免弹窗)
     e.preventDefault();
-    if (e.url && e.url.startsWith('accessclient://')) handleAccessClientUrl(e.url);
+    if (e.url && /^accessclient:\/\//i.test(e.url)) handleAccessClientUrl(e.url, false, null, { source: 'wv:new-window' });
     // file:// 一律拒绝:webview 是网页上下文,允许 file:// 导航等于让任意网页读本地文件
     else if (e.url && !e.url.startsWith('about:') && !e.url.startsWith('file:')) { try { wv.src = e.url; } catch { /* ignore */ } }
   });
@@ -11742,6 +11778,12 @@ if (window.api.onBastionZoom) {
       return;
     }
     setBastionZoom(dir > 0 ? 0.1 : -0.1);
+  });
+}
+// 主进程 webview 统一拦截到的 accessclient://(setWindowOpenHandler / will-navigate / will-redirect / will-frame-navigate)
+if (window.api.onBastionAccessClient) {
+  window.api.onBastionAccessClient((url, source) => {
+    if (url) handleAccessClientUrl(url, false, null, { source: source || 'main' });
   });
 }
 // 恢复上次的画面缩放:手动调过的才恢复(没调过仍由 fit-to-width 自动适配)

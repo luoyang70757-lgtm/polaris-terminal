@@ -64,6 +64,7 @@ contextBridge.exposeInMainWorld('api', {
   onTrustAll: (cb) => ipcRenderer.on('settings:trustAll', () => cb()),
   // 堡垒机网页内部缩放(Ctrl+滚轮 / Ctrl+加减号)由主进程转发过来:dir = +1 / -1 / 'reset'
   onBastionZoom: (cb) => ipcRenderer.on('bastion:zoom', (_e, dir) => cb(dir)),
+  onBastionAccessClient: (cb) => ipcRenderer.on('bastion:accessclient', (_e, url, source) => cb(url, source)),
   onTrustPersistFail: (cb) => ipcRenderer.on('settings:trustPersistFail', (_e, id, where) => cb(id, where)),
 
   // ---- 应用菜单事件(文件/视图/工具/帮助/调试) ----

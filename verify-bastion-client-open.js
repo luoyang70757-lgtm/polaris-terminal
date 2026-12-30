@@ -183,6 +183,35 @@ const ev = (c, expr) => evaluate(c, expr);
     const w4 = JSON.parse(await ev(c, `(async function(){ return JSON.stringify(await window.api.openExternal('https://example.com/x')); })()`));
     if (w4 && w4.ok === true && w4.skipped === true) ok('⑥ 普通 https 链接行为不变(回归)');
     else bad('⑥ https 行为被破坏', JSON.stringify(w4));
+
+    // ---------- ⑦ 防双开:同一 accessclient:// 短时间内重复拉起只放行一次 ----------
+    const w5 = JSON.parse(await ev(c, `(async function(){ return JSON.stringify(await window.api.openExternal(${JSON.stringify(TOKEN)})); })()`));
+    if (w5 && w5.ok === true && w5.deduped === true) ok('⑦ 主进程 4s 内重复 openExternal(同 token) → 自动去重(deduped:true)');
+    else bad('⑦ 主进程未对重复 accessclient:// 去重', JSON.stringify(w5));
+
+    const t4 = JSON.parse(await ev(c, `(async function(){
+      const TOK2 = 'accessclient://dup-test-' + Date.now();
+      const origAlert = window.alert;
+      window.alert = function () {};
+      try {
+        const n0 = (window.__bastionConnLog || []).length;
+        handleAccessClientUrl(TOK2, false, null, { source: 'main:will-navigate' });
+        handleAccessClientUrl(TOK2, false, null, { source: 'wv:new-window' });
+        await new Promise((r) => setTimeout(r, 150));
+        const logs = (window.__bastionConnLog || []).slice(n0);
+        return JSON.stringify({
+          decode: logs.filter((l) => l && l.ev === 'token-decode').map((l) => l.source),
+          dedupe: logs.filter((l) => l && l.ev === 'token-dedupe').map((l) => l.source),
+        });
+      } finally {
+        window.alert = origAlert;
+      }
+    })()`));
+    if (t4.decode.length === 1 && t4.dedupe.length === 1 && t4.dedupe[0] === 'wv:new-window') {
+      ok('⑦ webview 双事件(main:will-navigate + wv:new-window)同 token → 只处理 1 次并记 token-dedupe');
+    } else {
+      bad('⑦ webview 双事件未去重', JSON.stringify(t4));
+    }
   } finally {
     /* 进程由 guardTimeout 的退出钩子收尾(killTree),这里不动端口,避免误杀自己 */
   }

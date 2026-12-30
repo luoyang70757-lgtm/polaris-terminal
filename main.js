@@ -15,7 +15,8 @@ const net = require('net'); // 堡垒机连通性探测(bastion:probe)
 const os = require('os'); // 数据目录回退路径(POLARIS_LOCK_DIR 未设时)
 const { spawn, execFile } = require('child_process'); // 拉起外部程序(WinSCP 外链 / H3C 客户端探测)
 const winScp = require('./lib/winscp-open'); // WinSCP 外链(纯函数:探测安装位置/拼会话 URL 与参数)
-const h3cClient = require('./lib/h3c-client'); // H3C AccessClient 透传(纯函数:accessclient:// 校验/注册表探测)
+const h3cClient = require('./lib/h3c-client'); // H3C AccessClient 透传(纯函数:accessclient:// 校验/注册表探测/去重)
+const acOpenDeduper = h3cClient.createLaunchDeduper(); // 主进程侧防重复拉起 AccessClient.exe(防双开 mstsc)
 
 // 执行一个外部命令并拿 {code, stdout}(探测注册表之类的一次性短命令,超时兜底)
 function execFileP(file, args) {
@@ -233,6 +234,35 @@ app.on('web-contents-created', (_e, contents) => {
         else return;
         ev.preventDefault();
         sendZoom(dir);
+      });
+      // Electron 43 下 webview 的渲染层 new-window 事件不可靠,且未在主进程拦截自定义协议时
+      // Chromium 原生层可能放行一次 accessclient://,同时渲染层又调 openExternal → 弹出两个 RDP 窗口。
+      // 这里在主进程统一拦住 window.open / 主框架跳转 / 302 重定向 / 隐藏 iframe 跳转,只广播给唯一处理入口。
+      const interceptAccessClient = (ev, url, source) => {
+        if (!h3cClient.isAccessClientPrefix(url)) return false;
+        if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+        try { broadcast('bastion:accessclient', String(url).trim(), source); } catch { /* ignore */ }
+        return true;
+      };
+      contents.setWindowOpenHandler(({ url }) => {
+        const u = String(url || '').trim();
+        if (interceptAccessClient(null, u, 'main:window-open')) return { action: 'deny' };
+        // file:// 一律拒绝:webview 是网页上下文,允许 file:// 等于让任意网页读本地文件
+        if (/^(file|about):/i.test(u)) return { action: 'deny' };
+        // 其他 http/https 新窗口链接 → 留在同一 webview 打开(避免弹窗)
+        if (/^https?:/i.test(u)) {
+          try { contents.loadURL(u).catch(() => {}); } catch { /* ignore */ }
+        }
+        return { action: 'deny' };
+      });
+      contents.on('will-navigate', (ev, url) => {
+        interceptAccessClient(ev, url, 'main:will-navigate');
+      });
+      contents.on('will-redirect', (ev, url) => {
+        interceptAccessClient(ev, url, 'main:will-redirect');
+      });
+      contents.on('will-frame-navigate', (ev) => {
+        interceptAccessClient(ev, ev && ev.url, 'main:will-frame-navigate');
       });
     }
   } catch { /* ignore */ }
@@ -2160,10 +2190,20 @@ ipcMain.handle('app:openExternal', async (_e, url) => {
     //    new URL() 会被重编码,主进程解码就失败。
     if (raw.toLowerCase().indexOf('accessclient:') === 0) {
       if (!h3cClient.isAccessClientUrl(raw)) return { ok: false, error: '连接凭证格式不正确(accessclient)' };
-      if (process.env.POLARIS_TEST_NO_EXTERNAL === '1') return { ok: true, skipped: true };
+      const isTestNoExt = process.env.POLARIS_TEST_NO_EXTERNAL === '1';
+      if (acOpenDeduper.isDuplicate(raw)) {
+        console.log('[H3C] 忽略短时间内的重复 accessclient:// 拉起');
+        return isTestNoExt ? { ok: true, deduped: true, skipped: true } : { ok: true, deduped: true };
+      }
+      if (isTestNoExt) return { ok: true, skipped: true };
       const plan = h3cClient.openTarget(process.platform, raw);
-      if (!plan.ok) return { ok: false, error: plan.error };
-      await shell.openExternal(plan.url);
+      if (!plan.ok) { acOpenDeduper.forget(raw); return { ok: false, error: plan.error }; }
+      try {
+        await shell.openExternal(plan.url);
+      } catch (openErr) {
+        acOpenDeduper.forget(raw);
+        throw openErr;
+      }
       return { ok: true };
     }
     const u = new URL(raw);
