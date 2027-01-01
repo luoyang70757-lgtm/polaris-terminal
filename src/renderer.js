@@ -4195,11 +4195,20 @@ function openSessionModal(session, presetGroupId) {
   els.fSuPassword.placeholder = decFail.includes('su_password') ? '已保存的 root 密码无法在本机解密(请重新输入)' : '如 root 的密码(留空则每次切换时输入)';
   els.fJumpPassword.placeholder = decFail.includes('jump') ? '已保存的跳板密码无法在本机解密(请重新输入)' : '跳板机登录密码';
   renderAccountRows(session ? session.accounts : []);
+  // 若其他账号密文在本机解不开,必须明确提示(否则用户以为列表为空,新增账号保存会覆盖旧密文)
+  els.fAccountsEmpty.textContent = decFail.includes('accounts')
+    ? '已保存的其他账号无法在本机解密(不新增保存将保留原密文;新增账号保存会覆盖原密文)。'
+    : '连接时可选择默认账号(上面填的用户名/密码)或其他账号;密码留空 = 私钥认证。';
   const jump = session && session.jump ? session.jump : null;
   els.fJumpHost.value = jump ? (jump.host || '') : '';
   els.fJumpPort.value = jump ? (jump.port || 22) : 22;
   els.fJumpUsername.value = jump ? (jump.username || '') : '';
   els.fJumpPassword.value = jump ? (jump.password || '') : '';
+  // 跳板机私钥/口令不在弹窗里直接展示,但编辑保存(host/username 未改)时必须原样带回
+  els.fJumpHost.dataset.origHost = jump ? (jump.host || '') : '';
+  els.fJumpHost.dataset.origUsername = jump ? (jump.username || '') : '';
+  els.fJumpHost.dataset.privateKey = jump ? (jump.private_key || '') : '';
+  els.fJumpHost.dataset.passphrase = jump ? (jump.passphrase || '') : '';
   els.fEncoding.value = session ? (session.encoding || 'utf8') : 'utf8';
   els.fOnConnect.value = session ? (session.on_connect || '') : '';
   applySessionProtocol(proto); // 按协议切换字段可见性/标签
@@ -4319,12 +4328,22 @@ async function doSaveSession(groupId) {
     suPassword: els.fSuPassword.value,
     accounts: collectAccountRows(),
     jump: els.fJumpHost.value.trim()
-      ? {
-          host: els.fJumpHost.value.trim(),
-          port: parseInt(els.fJumpPort.value || '22', 10),
-          username: els.fJumpUsername.value.trim(),
-          password: els.fJumpPassword.value,
-        }
+      ? (() => {
+          const jHost = els.fJumpHost.value.trim();
+          const jUser = els.fJumpUsername.value.trim();
+          const sameJump = jHost === (els.fJumpHost.dataset.origHost || '') && jUser === (els.fJumpHost.dataset.origUsername || '');
+          const out = {
+            host: jHost,
+            port: parseInt(els.fJumpPort.value || '22', 10),
+            username: jUser,
+            password: els.fJumpPassword.value,
+          };
+          if (sameJump) {
+            if (els.fJumpHost.dataset.privateKey) out.private_key = els.fJumpHost.dataset.privateKey;
+            if (els.fJumpHost.dataset.passphrase) out.passphrase = els.fJumpHost.dataset.passphrase;
+          }
+          return out;
+        })()
       : null,
     encoding: els.fEncoding.value,
     onConnect: els.fOnConnect.value,

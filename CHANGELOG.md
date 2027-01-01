@@ -1,5 +1,11 @@
 # 更新日志
 
+## v1.0.14（2027-01-01）
+
+**修复编辑会话保存时跳板机私钥/口令被清空 & 补全 `accounts` 解密失败提示** —— 编辑弹窗打开时暂存原跳板机 `host`/`username`/`private_key`/`passphrase`，保存时若跳板机未更换则原样回传；主进程 `sessions:update` 同步补上兜底（同跳板机未传 `private_key`/`passphrase` 时沿用原值，解不开的旧 `password`/`passphrase` 密文均不被空值覆盖）；当 `decrypt_failed` 包含 `accounts` 时，弹窗明确提示无法解密且新增账号保存会覆盖原密文。详见 [`docs/release-v1.0.14.md`](docs/release-v1.0.14.md)。
+
+回归：`verify-win-key-guard.js` 63/63（新增 7 条）；`verify-session-accounts.js` 78/78；`verify-winscp-tunnel.js` 20/20。
+
 ## v1.0.13（2026-12-30）
 
 **修复内置堡垒机浏览器打开 RDP 弹出两个远程桌面连接** —— 主进程对 `<webview>` 统一注册 `setWindowOpenHandler` / `will-navigate` / `will-redirect` / `will-frame-navigate` 拦截 `accessclient://` 并经 `bastion:accessclient` 转发；`lib/h3c-client.js` 新增 `isAccessClientPrefix()` 与 `createLaunchDeduper(4000)`，在主进程 `app:openExternal` 和渲染层 `handleAccessClientUrl` 对同一 token 做 4 秒去重（失败自动 `forget()` 允许重试），左侧 `bastionConnectNonSsh` 增加 `bastionNonSshInflight` 防连点锁。详见 [`docs/release-v1.0.13.md`](docs/release-v1.0.13.md)。

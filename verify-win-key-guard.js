@@ -134,6 +134,8 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'polaris-keyguard-'));
       has(ipc, /if \(s\.suPassword !== undefined && keepUnreadable\(s\.suPassword, cur\.su_password\)\) suPassword = cur\.su_password/, 'suPassword 空值不覆盖旧密文');
       has(ipc, /accounts\.length === 0 &&[\s\S]*?accounts = cur\.accounts/, 'accounts 空列表不覆盖解不开的旧 accounts');
       has(ipc, /mo\.password = cj\.password/, 'jump 解不开的旧密码保留');
+      has(ipc, /mo\.passphrase = cj\.passphrase/, 'jump 解不开/未传的旧 passphrase 保留');
+      has(ipc, /mo\.private_key = cj\.private_key/, 'jump 未传的旧 private_key 保留');
       const crypto = fs.readFileSync(path.join(__dirname, 'lib/crypto.js'), 'utf8');
       has(crypto, /function decryptDetailed\(stored\)/, 'crypto.js 提供 decryptDetailed');
       has(crypto, /function isDecryptable\(stored\)/, 'crypto.js 提供 isDecryptable');
@@ -158,6 +160,11 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'polaris-keyguard-'));
       has(r, /privateKey: row\.dataset\.privateKey \|\| '',/, 'collectAccountRows 带回 privateKey');
       has(r, /passphrase: row\.dataset\.passphrase \|\| '',/, 'collectAccountRows 带回 passphrase');
       has(r, /decrypt_failed/, 'openSessionModal 使用 decrypt_failed 提示');
+      has(r, /decFail\.includes\('accounts'\)/, 'openSessionModal 提示 accounts 解密失败');
+      has(r, /els\.fJumpHost\.dataset\.privateKey = jump \? \(jump\.private_key \|\| ''\) : ''/, 'openSessionModal 保留跳板机 private_key');
+      has(r, /els\.fJumpHost\.dataset\.passphrase = jump \? \(jump\.passphrase \|\| ''\) : ''/, 'openSessionModal 保留跳板机 passphrase');
+      has(r, /out\.private_key = els\.fJumpHost\.dataset\.privateKey/, 'doSaveSession 回传跳板机 private_key');
+      has(r, /out\.passphrase = els\.fJumpHost\.dataset\.passphrase/, 'doSaveSession 回传跳板机 passphrase');
     }
   } catch (err) {
     bad('测试异常', err && (err.stack || err.message));
