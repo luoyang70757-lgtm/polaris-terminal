@@ -1,5 +1,9 @@
 # 更新日志
 
+## v1.0.15（2027-01-01）
+
+**性能优化 + 生产安全与数据治理增强** —— 录制与会话日志改为 200ms 批量落盘（减少高频 `appendFileSync`）；`onSshData` 热路径去重解码与 ANSI 剥离并缓存高亮关键词过滤结果；`bastionFocusCheck` 在窗口后台/最小化时跳过轮询。生产环境新增标签/终端红条与右上角「生产环境」徽标隔离、默认禁止生产会话自动填充登录密码（除非显式开启 `prodAllowAutoFill`）、会话日志敏感词脱敏（`password`/`passwd`/`pwd`/`secret`/`api_key`/`token`/`Bearer`）、`window.api.copySecret` 剪贴板定时防误删清空，以及每日加密快照备份（保留 7 份）与日志/录制自动清理（30 天 / 500MB 上限）。详见 [`docs/release-v1.0.15.md`](docs/release-v1.0.15.md)。
+
 ## v1.0.14（2027-01-01）
 
 **修复编辑会话保存时跳板机私钥/口令被清空 & 补全 `accounts` 解密失败提示** —— 编辑弹窗打开时暂存原跳板机 `host`/`username`/`private_key`/`passphrase`，保存时若跳板机未更换则原样回传；主进程 `sessions:update` 同步补上兜底（同跳板机未传 `private_key`/`passphrase` 时沿用原值，解不开的旧 `password`/`passphrase` 密文均不被空值覆盖）；当 `decrypt_failed` 包含 `accounts` 时，弹窗明确提示无法解密且新增账号保存会覆盖原密文。详见 [`docs/release-v1.0.14.md`](docs/release-v1.0.14.md)。

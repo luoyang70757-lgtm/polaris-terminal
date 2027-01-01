@@ -1632,10 +1632,16 @@ function runInActiveTerminal(command) {
 // 高亮正则缓存:关键词没变就不重新编译(原来每次收到数据都 new RegExp,很浪费)
 let highlightPattern = null;
 let highlightPatternKey = '';
-function getHighlightPattern() {
-  const kws = state.settings.highlightKeywords.filter(Boolean);
+let highlightHasKws = false;
+let highlightRawRef = null;
+function refreshHighlightCache() {
+  const raw = state.settings.highlightKeywords;
+  if (raw === highlightRawRef && highlightPattern !== null) return;
+  const kws = Array.isArray(raw) ? raw.filter(Boolean) : [];
   const key = kws.join('\u0000'); // 关键词数组变成缓存 key
-  if (highlightPatternKey !== key) {
+  highlightRawRef = raw;
+  highlightHasKws = kws.length > 0;
+  if (highlightPatternKey !== key || highlightPattern === null) {
     const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     // 含中文的关键词用子串匹配(JS 的 \b 不认 CJK 边界,"失败"在"命令失败"里会被 \b 漏掉);
     // 纯 ASCII 关键词保留 \b 词边界(避免 "error" 匹配到 "outerror")。
@@ -1645,14 +1651,18 @@ function getHighlightPattern() {
     highlightPattern = new RegExp(`(${parts.join('|')})`, 'gi'); // 整组捕获,替换 $1 = 命中的关键词
     highlightPatternKey = key;
   }
+}
+function getHighlightPattern() {
+  refreshHighlightCache();
   return highlightPattern;
 }
 
 // 对已解码的字符串做关键字高亮(GBK 转码后走这里)
 function highlightString(text) {
-  const kws = state.settings.highlightKeywords.filter((k) => k);
-  if (!state.settings.highlight || !kws.length) return text;
-  return text.replace(getHighlightPattern(), '\x1b[31m$1\x1b[0m');
+  if (!state.settings.highlight) return text;
+  refreshHighlightCache();
+  if (!highlightHasKws) return text;
+  return text.replace(highlightPattern, '\x1b[31m$1\x1b[0m');
 }
 
 // UTF-8 字节流高亮:先流式解码成字符串再着色
@@ -3754,11 +3764,14 @@ async function toggleGroupProd(gid, groupName) {
   const next = !(g && g.is_prod);
   const res = await window.api.setGroupProd(gid, next);
   if (!res.ok) { alert(`设置失败: ${res.error}`); return; }
+  if (g) g.is_prod = next ? 1 : 0;
+  syncAllProdUi();
   setStatus(
     next ? `🚨 「${groupName}」已标记为生产环境(该分组所有会话红色警示 + 危险命令确认)` : `「${groupName}」已取消生产标记`,
     next ? 'var(--red)' : 'var(--green)'
   );
   await loadSessions(); // 重新拉分组/会话并重渲染
+  syncAllProdUi();
 }
 
 // 分组下拉框显示完整路径,不同父级下的同名分组(如 生产/网络、测试/网络)可区分
@@ -4847,6 +4860,24 @@ function isSessionProd(s) {
   if (!s) return false;
   const g = state.groups.find((x) => x.id === s.group_id);
   return !!(g && g.is_prod);
+}
+// 同步单个标签及其终端面板的生产环境视觉隔离状态
+let _termAreaEl = null;
+function syncTabProdUi(t) {
+  if (!t || !t.el) return;
+  const prod = isSessionProd(t.session);
+  t.el.classList.toggle('tab-prod', prod);
+  if (t.paneEl) t.paneEl.classList.toggle('term-prod', prod);
+  const baseTitle = t.el.dataset.baseTitle || t.el.title || '';
+  if (baseTitle) t.el.title = prod ? `${baseTitle} [生产环境]` : baseTitle;
+}
+function syncAllProdUi() {
+  for (const t of state.tabs.values()) syncTabProdUi(t);
+  if (!_termAreaEl) _termAreaEl = document.querySelector('.terminal-area');
+  const active = state.tabs.get(state.activeSessionId);
+  if (_termAreaEl) {
+    _termAreaEl.classList.toggle('prod-active', !!(active && isSessionProd(active.session)));
+  }
 }
 // 是否开着至少一个生产环境会话(广播模式用)
 function hasProdSession() {
@@ -9664,8 +9695,12 @@ async function connectToServer(session, opts) {
   tabEl.appendChild(titleSpan);
   tabEl.appendChild(closeBtn);
   // 悬停看当前账号(多账号主机最容易搞混"这个标签是谁")
-  tabEl.title = `${session.username || '(免登录)'}@${session.host}:${session.port || 22}`
+  const baseTabTitle = `${session.username || '(免登录)'}@${session.host}:${session.port || 22}`
     + (account.isDefault ? '' : ` · ${account.label || account.username}`);
+  tabEl.dataset.baseTitle = baseTabTitle;
+  const initProd = isSessionProd(session);
+  if (initProd) tabEl.classList.add('tab-prod');
+  tabEl.title = initProd ? `${baseTabTitle} [生产环境]` : baseTabTitle;
   tabEl.addEventListener('click', (e) => {
     if (e.target !== closeBtn) activateTab(sessionId);
   });
@@ -10147,6 +10182,7 @@ function activateTab(sessionId) {
   } else {
     renderLayout();        // 单面板:切换显示哪个连接
   }
+  syncAllProdUi();
   // renderLayout 重建容器 DOM → 上面那次 term.focus() 的焦点会掉到 body(旧版靠 BODY 兜底转发在救:
   // 按键仍会进终端,但 activeElement 不在终端上,依赖真实焦点的行为如输入法/光标都不对)。
   // 这里把焦点补回激活终端;用户此刻在别的输入框(搜索/地址栏等)打字时不抢。
@@ -10529,7 +10565,9 @@ function renderTabs() {
   for (const t of state.tabs.values()) {
     els.tabBar.appendChild(t.el);
     t.el.classList.toggle('active', t.sessionId === state.activeSessionId);
+    syncTabProdUi(t);
   }
+  syncAllProdUi();
   updateTabScroll();     // 标签增删/切换后刷新滚动按钮
   scrollActiveTabIntoView(); // 把当前标签滚进可视区
 }
@@ -11868,6 +11906,7 @@ function bastionFocusCheckPending() {
   return Date.now() - (window.__guestInteractTs || 0) < 5000;
 }
 function bastionFocusCheck() {
+  if (document.hidden || !document.hasFocus()) return; // 窗口在后台/最小化:跳过跨进程 executeJavaScript 轮询
   const wv = els.bastionWebview;
   if (!wv || !wv.executeJavaScript) return;
   // 弹窗打开时不要抢焦点:否则密码/输入框会被 webview 每 500ms 抢一次(Windows 原生菜单场景更明显)
@@ -12810,11 +12849,13 @@ function suSkipHint(reason) {
 window.api.onSshData((sessionId, data) => {
   const t = state.tabs.get(sessionId);
   if (!t) return;
+  // 每块原始字节只包装一次 Uint8Array(避免 encProbeDec/autoPwDec/decoder 重复分配)
+  const rawBytes = (typeof data === 'string') ? null : new Uint8Array(data);
   // ---- 字符集自动探测:扫探针 OSC,拿到 locale 后切编码并清掉回显的探测命令 ----
   if (t.encProbe && !t.encProbe.done) {
     try {
       if (!t.encProbeDec) t.encProbeDec = new TextDecoder();
-      const piece = typeof data === 'string' ? data : t.encProbeDec.decode(new Uint8Array(data), { stream: true });
+      const piece = rawBytes === null ? data : t.encProbeDec.decode(rawBytes, { stream: true });
       t.encProbe.buf = (t.encProbe.buf + piece).slice(-200);
       // 回显里是 POLARISENC:%s(以 % 开头,不匹配),探针输出才是真实 locale
       const m = t.encProbe.buf.match(/POLARISENC:([a-zA-Z_][a-zA-Z0-9_@.\-]*)/);
@@ -12835,30 +12876,38 @@ window.api.onSshData((sessionId, data) => {
     if (typeof data === 'string') dlog('RECV', `${sessionId} +${data.length}B ${JSON.stringify(data.slice(0, 60))}${data.length > 60 ? '…' : ''}`);
     else dlog('RECV', `${sessionId} +${data.length}B [${Array.from(data.slice(0, 12)).map((b) => b.toString(16).padStart(2, '0')).join(' ')}${data.length > 12 ? ' …' : ''}]`);
   }
-  // ---- 密码提示检测:自动填充 / su 自动填充共用**同一份**解码结果 ----
+  // ---- 密码提示检测:自动填充 / su 自动填充共用**同一份**解码与剥 ANSI 结果 ----
   // 两个分支以前各自用 t.autoPwDec 做 stream 解码:先解码的消费掉流状态,后解码的拿到空串,
-  // 症状是"SUAUTO 明明该发却不发"(实测日志里 su 密码有时发不出去)。现在只解码一次。
+  // 症状是"SUAUTO 明明该发却不发"(实测日志里 su 密码有时发不出去)。现在只解码/剥离一次。
   let promptChunk = null;
+  let promptPlain = null;
   const decodePromptChunk = () => {
     if (promptChunk !== null) return promptChunk;
     promptChunk = '';
-    if (typeof data === 'string') { promptChunk = data; return promptChunk; }
+    if (rawBytes === null) { promptChunk = data; return promptChunk; }
     try {
       if (!t.autoPwDec) t.autoPwDec = new TextDecoder();
-      promptChunk = t.autoPwDec.decode(new Uint8Array(data), { stream: true });
+      promptChunk = t.autoPwDec.decode(rawBytes, { stream: true });
     } catch { promptChunk = ''; }
     return promptChunk;
+  };
+  const getPromptPlain = (raw) => {
+    if (promptPlain !== null) return promptPlain;
+    promptPlain = raw ? raw.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').replace(/\r/g, '') : '';
+    return promptPlain;
   };
   // ---- 自动填充密码:终端出现 Password:/password: 提示时,发送该会话保存的密码 ----
   // 只对 SSH 会话启用(Telnet 的 login:/password: 自动登录已在主进程处理,避免重复发密码);
   // 密码只发送、绝不写入调试日志/命令记录。
   // 发之前先过 AUTO-PASSWORD-GUARD:su 的提示、失败过的连接、发够次数的一律不发(见上方纯函数)。
+  // 生产会话硬约束:禁止自动填充登录密码(避免意外向生产机发送凭据,除非显式开启 prodAllowAutoFill)
+  const prodBlockAutoFill = isSessionProd(t.session) && state.settings.prodAllowAutoFill !== true;
   if ((t.session.protocol || 'ssh') !== 'telnet' && t.session && t.session.password &&
-      state.settings.autoFillPassword !== false && !t.suPending) {
-    const raw = decodePromptChunk();
-    if (raw) {
+      state.settings.autoFillPassword !== false && !t.suPending && !prodBlockAutoFill) {
+    const stripped = getPromptPlain(decodePromptChunk());
+    if (stripped) {
       // 剥 ANSI 转义(颜色/光标)+ 回车,避免打断"以 password: 结尾"的匹配
-      t.autoPwBuf = ((t.autoPwBuf || '') + raw.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').replace(/\r/g, '')).slice(-120);
+      t.autoPwBuf = ((t.autoPwBuf || '') + stripped).slice(-120);
       const promptEnd = isPasswordPromptTail(t.autoPwBuf);
       if (promptEnd && !t.autoPwSent) {
         t.autoPwSent = true; // 同一提示分块到达时只发一次
@@ -12898,9 +12947,9 @@ window.api.onSshData((sessionId, data) => {
     }
   }
   if (t.suAutoPw && !t.suAutoPassSent) {
-    const raw = decodePromptChunk();
-    if (raw) {
-      t.suAutoBuf = ((t.suAutoBuf || '') + raw.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').replace(/\r/g, '')).slice(-120);
+    const stripped = getPromptPlain(decodePromptChunk());
+    if (stripped) {
+      t.suAutoBuf = ((t.suAutoBuf || '') + stripped).slice(-120);
       if (isPasswordPromptTail(t.suAutoBuf)) {
         // 先取快照再改状态:下面要知道"这次是被菜单置位的还是刚手敲 su"。
         const byMenu = !!t.suArmedByMenu;
@@ -12930,16 +12979,19 @@ window.api.onSshData((sessionId, data) => {
       }
     }
   }
-  let out = (typeof data === 'string') ? data : t.decoder.decode(new Uint8Array(data), { stream: true });
+  let out = rawBytes === null ? data : t.decoder.decode(rawBytes, { stream: true });
   // ---- 密码提示检测(所有 SSH 会话,不依赖是否保存了密码)----
   // 在 password:/passphrase: 提示后用户键入的是密码,不是命令:此时必须停掉命令补全。
   // 否则密码前缀命中内置命令(如 "ro…"→rm/route)时弹候选,按 Tab 会被 applyCmdComplete
   // 当成"退格 + 补全"改写密码(或点候选改写),导致认证失败,排障时极难想到。
   try {
-    const plain = String(out)
-      .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '')   // OSC(含标题/超链接)
-      .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '')           // CSI(颜色/光标)
-      .replace(/\r/g, '');
+    // 复用本块已剥离 CSI+CR 的结果(如已算过),只需再剥 OSC;否则一次性剥完
+    const plain = (promptPlain !== null && rawBytes === null)
+      ? promptPlain.replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '')
+      : String(out)
+          .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '')   // OSC(含标题/超链接)
+          .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '')           // CSI(颜色/光标)
+          .replace(/\r/g, '');
     t.outTail = ((t.outTail || '') + plain).slice(-200);
     t.atPasswordPrompt = isPasswordPromptTail(t.outTail);
     // 服务端明确拒绝过密码(authentication failure / sorry, try again …)→ 计数,到顶就熔断。

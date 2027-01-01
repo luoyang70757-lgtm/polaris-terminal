@@ -144,6 +144,7 @@ var h3cApi = __req('./lib/h3c-api', 'h3c-api'); // H3C shterm 原生客户端(se
 // xlsx / tar 不在这里 require:只在"导入模板 / 目录打包上传"时才用,
 // 启动时解析会拖慢 Windows 冷启动(尤其叠加 Defender 扫描)。按需加载见使用处。
 var appLog = __req('./lib/app-log', 'app-log');
+var dataRetention = __req('./lib/data-retention', 'data-retention'); // 生产数据治理:日志/录制清理 + 每日加密备份
 var fsUtil = __req('./lib/fs-util', 'fs-util'); // 原子写(Windows 杀软占用重试)
 var connectOpts = __req('./lib/connect-opts', 'connect-opts'); // 共享:makeHostVerifier/resolvePrivateKey/withHostVerify
 var jumpHost = __req('./lib/jump-host', 'jump-host'); // 一次性连接(批量执行/AI 命令/系统探测)的跳板隧道
@@ -420,8 +421,8 @@ function flushSshData(sessionId) {
     // dataBuffer.delete → 条目和 timer 泄漏,终端冻结、内存增长。
     try {
       const rec = recSessions.get(sessionId);
-      if (rec) recorder.writeOutput(rec.file, Date.now() - rec.startTs, buf);
-      writeSessionOutput(sessionId, buf); // 会话日志:解码 + 剥 ANSI 后落盘
+      if (rec) rec.writer.writeOutput(Date.now() - rec.startTs, buf);
+      writeSessionOutput(sessionId, buf); // 会话日志:解码 + 剥 ANSI 后批量落盘
     } catch (err) {
       console.warn('[MAIN] 录制/日志写盘失败(已跳过):', err.message);
     }
@@ -460,6 +461,7 @@ function startRecording(sessionId, meta) {
   const file = path.join(dir, recorder.newRecordingName()); // 每个录制一个 JSONL 文件
   const rec = {
     file,
+    writer: recorder.createWriter(file),  // 200ms 批量落盘,避免高频 appendFileSync
     startTs: Date.now(),                  // 事件的时间戳都相对它算(毫秒)
     encoding: m.encoding || 'utf8',
     cols: m.cols || 120,                  // 回放窗口大小按录制时的来
@@ -479,6 +481,7 @@ function finalizeRecording(sessionId) {
   if (!rec) return null;
   recSessions.delete(sessionId); // 先摘掉,防止收尾过程中又来新数据
   try {
+    rec.writer.flush(); // 压缩前先落完缓冲里最后一批事件
     const fin = recorder.finishRecording(rec.file); // 停止时压缩成 .jsonl.gz,返回 {size, file}
     const id = sessionStore.addRecording({
       sessionName: rec.sessionName, host: rec.host, port: rec.port,
@@ -504,7 +507,27 @@ function finalizeAllRecordings() {
 // ---------- 会话日志落盘 ----------
 // 与录制不同:日志是"可读纯文本"(解码 + 剥离 ANSI),连接建立时开,断开/关标签时收尾。
 // 打点在 flushSshData(输出)和 ssh:write(输入),这里只管"开一个日志 / 收尾一个日志"。
-const logSessions = new Map(); // sessionId -> { file, decoder, stripper, lineBuf }
+const logSessions = new Map(); // sessionId -> { file, decoder, stripper, lineBuf, pending, flushTimer }
+const SESSION_LOG_FLUSH_MS = 200; // 会话日志批量写盘间隔:减少高频 appendFileSync
+
+function flushSessionLogBuf(log) {
+  if (log.flushTimer) { clearTimeout(log.flushTimer); log.flushTimer = null; }
+  if (!log.pending.length) return;
+  const text = log.pending.join('');
+  log.pending = [];
+  fs.appendFileSync(log.file, text, 'utf8');
+}
+
+function appendSessionLog(log, text) {
+  if (!text) return;
+  log.pending.push(text);
+  if (log.flushTimer) return;
+  log.flushTimer = setTimeout(() => {
+    log.flushTimer = null;
+    try { flushSessionLogBuf(log); } catch { /* ignore */ }
+  }, SESSION_LOG_FLUSH_MS);
+  if (log.flushTimer.unref) log.flushTimer.unref();
+}
 
 function startSessionLog(sessionId, meta) {
   if (logSessions.has(sessionId)) return logSessions.get(sessionId); // 已有日志,复用
@@ -516,21 +539,24 @@ function startSessionLog(sessionId, meta) {
     file,
     decoder: iconv.getDecoder(m.encoding || 'utf8'), // 流式解码:GBK/utf8 跨块都安全
     stripper: sessionLog.makeAnsiStripper(),
-    lineBuf: sessionLog.makeLineBuffer((line) => fs.appendFileSync(file, line, 'utf8')),
+    lineBuf: null,
+    pending: [],
+    flushTimer: null,
   };
+  log.lineBuf = sessionLog.makeLineBuffer((line) => appendSessionLog(log, sessionLog.redactSensitiveText(line)));
   logSessions.set(sessionId, log);
   const header = `===== Polaris 会话日志 | ${m.sessionName || ''} | ${m.username || ''}@${m.host || ''}:${m.port || 22} | ${new Date().toLocaleString()} =====\n`;
-  try { fs.appendFileSync(file, header, 'utf8'); } catch { /* ignore */ }
+  appendSessionLog(log, header);
   return log;
 }
 
-// 输出打点:解码成文本 + 剥 ANSI 后追加(写失败不阻塞主流程)
+// 输出打点:解码成文本 + 剥 ANSI 后入缓冲批量追加(写失败不阻塞主流程)
 function writeSessionOutput(sessionId, buf) {
   const log = logSessions.get(sessionId);
   if (!log) return;
   try {
     const text = log.stripper(log.decoder.write(buf));
-    if (text) fs.appendFileSync(log.file, text, 'utf8');
+    if (text) appendSessionLog(log, sessionLog.redactSensitiveText(text));
   } catch { /* ignore */ }
 }
 
@@ -541,15 +567,16 @@ function writeSessionInput(sessionId, text) {
   try { log.lineBuf.feed(String(text)); } catch { /* ignore */ }
 }
 
-// 收尾:冲刷解码器残留字符 + 没回车的内容。重复调用无害(第二次直接返回)
+// 收尾:冲刷解码器残留字符 + 没回车的内容 + 内存缓冲。重复调用无害(第二次直接返回)
 function finalizeSessionLog(sessionId) {
   const log = logSessions.get(sessionId);
   if (!log) return;
   logSessions.delete(sessionId); // 先摘掉,防止收尾过程中又来新数据
   try {
     const tail = log.decoder.end(); // 冲刷半截字符(跨块的 utf8/GBK 尾巴)
-    if (tail) { const t = log.stripper(tail); if (t) fs.appendFileSync(log.file, t, 'utf8'); }
+    if (tail) { const t = log.stripper(tail); if (t) appendSessionLog(log, t); }
     log.lineBuf.flush(); // 没回车的残留命令也写进去,不丢
+    flushSessionLogBuf(log); // 一次性同步落完剩余缓冲
   } catch { /* ignore */ }
 }
 
@@ -1822,7 +1849,7 @@ ipcMain.on('ssh:write', (_e, sessionId, data, opts) => {
   const secret = isSecretInput(s, data, opts);
   // 录制打点:记录敲过的输入(回放时用 ▶ 标出,看清每步做了什么);密码不记
   const rec = recSessions.get(sessionId);
-  if (rec && data && !secret) recorder.writeInput(rec.file, Date.now() - rec.startTs, data);
+  if (rec && data && !secret) rec.writer.writeInput(Date.now() - rec.startTs, data);
   if (!secret) writeSessionInput(sessionId, data); // 会话日志:按行缓冲记录输入(命令回车后整行落盘)
   if (s && s.stream && !s.stream.destroyed) {
     // 输入按会话编码编码:GBK/GB2312 会话不能恒发 UTF-8,否则服务器按 GBK 解出乱码。
@@ -2127,6 +2154,27 @@ ipcMain.on('app:log-dlog', (_e, lines) => {
 // 用 sendSync 而不是 handle 是为了保持 preload 的同步 API(粘贴按钮/⌘V 都是同步路径)。
 ipcMain.on('app:clipboard-read', (e) => {
   try { e.returnValue = clipboard.readText() || ''; } catch { e.returnValue = ''; }
+});
+// 敏感内容复制:写入剪贴板并在 TTL 到期后自动清空(仅当剪贴板内容未被覆盖成其他文本时才清)。
+let secretClipTimer = null;
+let secretClipValue = null;
+ipcMain.on('app:clipboard-copy-secret', (_e, text, ttlMs) => {
+  const val = String(text || '');
+  if (!val) return;
+  try { clipboard.writeText(val); } catch { return; }
+  secretClipValue = val;
+  if (secretClipTimer) { clearTimeout(secretClipTimer); secretClipTimer = null; }
+  const delay = Math.min(300000, Math.max(5000, Number(ttlMs) || 30000));
+  secretClipTimer = setTimeout(() => {
+    secretClipTimer = null;
+    try {
+      if (secretClipValue !== null && clipboard.readText() === secretClipValue) {
+        clipboard.clear();
+      }
+    } catch { /* ignore */ }
+    secretClipValue = null;
+  }, delay);
+  if (secretClipTimer.unref) secretClipTimer.unref();
 });
 
 // 「关于」弹窗:只回版本号(渲染层没有 nodeIntegration,拿不到 app.getVersion())
@@ -2719,6 +2767,21 @@ app.whenReady().then(() => {
     // 空闲预热 ssh2:首次连接不再现场解析(启动最重的依赖,Windows 上可达数百毫秒)。
     // 延迟 2.5s 避开首屏/解锁,不阻塞用户操作。
     setTimeout(() => { try { sshClient.warmup(); } catch { /* ignore */ } }, 2500).unref();
+    // 生产数据治理:延迟 4s 异步做每日加密文件快照备份 + 日志/录制保留清理(30天 / 500MB 上限)。
+    setTimeout(() => {
+      try {
+        const dir = appLock.lockDir();
+        const bk = dataRetention.backupCriticalFiles(dir, { maxBackups: 7 });
+        if (bk.backedUp) console.log(`[MAIN] 每日加密备份完成: ${bk.dateKey} (${bk.files.join(', ')})`);
+        const logRes = dataRetention.pruneDirByRetention(sessionLog.sessionLogsDir(), { maxAgeDays: 30, maxTotalBytes: 500 * 1024 * 1024 });
+        const recRes = dataRetention.pruneDirByRetention(recorder.recordingsDir(), { maxAgeDays: 30, maxTotalBytes: 500 * 1024 * 1024 });
+        if (logRes.deleted || recRes.deleted) {
+          console.log(`[MAIN] 过期数据清理完成: 日志删除 ${logRes.deleted} 个, 录制删除 ${recRes.deleted} 个`);
+        }
+      } catch (err) {
+        console.warn('[MAIN] 数据备份/清理失败(不影响使用):', err.message);
+      }
+    }, 4000).unref();
   });
 });
 
